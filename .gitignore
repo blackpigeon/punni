@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build artifacts
+out/
+dist/
+build/
+*.vsix
+
+# Test artifacts
+.vscode-test/
+coverage/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# Punni runtime data
+.punni/
+*.log
+
+# Claude Code local settings (per-user)
+.claude/
