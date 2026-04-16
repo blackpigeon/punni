@@ -20,7 +20,8 @@ export interface InMemoryConfig {
 export class InMemoryStore implements VectorStore {
     readonly id = 'in-memory';
 
-    constructor(private readonly config: InMemoryConfig) {}
+    // _config stored when M2 implementation lands.
+    constructor(_config: InMemoryConfig) {}
 
     async ensureCollection(_opts: CollectionOpts): Promise<void> {
         // TODO: allocate Float32Array matrix; load persisted snapshot if any.

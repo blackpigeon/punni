@@ -20,7 +20,8 @@ export interface OllamaConfig {
 export class OllamaProvider implements LLMProvider {
     readonly id = 'ollama';
 
-    constructor(private readonly config: OllamaConfig) {}
+    // _config stored when M1 implementation lands.
+    constructor(_config: OllamaConfig) {}
 
     async healthCheck(): Promise<HealthStatus> {
         // TODO: GET {url}/api/tags and report latency.

@@ -20,7 +20,8 @@ export interface QdrantConfig {
 export class QdrantStore implements VectorStore {
     readonly id = 'qdrant';
 
-    constructor(private readonly config: QdrantConfig) {}
+    // _config stored when M3 implementation lands.
+    constructor(_config: QdrantConfig) {}
 
     async ensureCollection(_opts: CollectionOpts): Promise<void> {
         // TODO: client.getCollections(); create if missing with correct dim + distance.

@@ -8,16 +8,16 @@
 
 ## Cross-cutting / Infrastructure
 
-- [ ] Add `vitest.config.ts` with `test/unit/**` includes and coverage reporter
-- [ ] Add `.eslintrc.json` (TypeScript + recommended rules)
-- [ ] Add `.prettierrc` (match tsconfig style)
-- [ ] Add `.github/workflows/ci.yml` — lint, typecheck, build, test on push + PR
-- [ ] Add `.vscode/launch.json` with **Run Extension** + **Extension Tests** configs
-- [ ] Add `.vscode/settings.json` with editor defaults
-- [ ] Add `media/icon.svg` (activity-bar icon) + `media/icon.png` (marketplace)
-- [ ] Run `npm install` and verify lockfile commits cleanly
-- [ ] Verify `npm run typecheck` passes on scaffold
-- [ ] Verify `npm run build` produces `out/extension.js`
+- [x] Add `vitest.config.ts` with `test/unit/**` includes and coverage reporter
+- [x] Add `.eslintrc.json` (TypeScript + recommended rules)
+- [x] Add `.prettierrc` (match tsconfig style)
+- [x] Add `.github/workflows/ci.yml` — lint, typecheck, build, test on push + PR
+- [x] Add `.vscode/launch.json` with **Run Extension** + **Extension Tests** configs
+- [x] Add `.vscode/settings.json` with editor defaults
+- [x] Add `media/icon.svg` (activity-bar icon) + `media/icon.png` (marketplace)
+- [x] Run `npm install` and verify lockfile commits cleanly
+- [x] Verify `npm run typecheck` passes on scaffold
+- [x] Verify `npm run build` produces `out/extension.js`
 
 ---
 

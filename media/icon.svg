@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <!-- Outer circle -->
+  <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5" fill="none" opacity="0.9"/>
+  <!-- Neural / agent node — centre dot -->
+  <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+  <!-- Spoke lines to satellite nodes -->
+  <line x1="12" y1="9.8"  x2="12" y2="4"   stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="12" y1="14.2" x2="12" y2="20"  stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="9.8" y1="12"  x2="4"  y2="12"  stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="14.2" y1="12" x2="20" y2="12"  stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <!-- Diagonal spokes -->
+  <line x1="10.4" y1="10.4" x2="6.3"  y2="6.3"  stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="13.6" y1="13.6" x2="17.7" y2="17.7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="13.6" y1="10.4" x2="17.7" y2="6.3"  stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="10.4" y1="13.6" x2="6.3"  y2="17.7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <!-- Satellite dots -->
+  <circle cx="12"   cy="3.5"  r="1.1" fill="currentColor"/>
+  <circle cx="12"   cy="20.5" r="1.1" fill="currentColor"/>
+  <circle cx="3.5"  cy="12"   r="1.1" fill="currentColor"/>
+  <circle cx="20.5" cy="12"   r="1.1" fill="currentColor"/>
+  <circle cx="5.6"  cy="5.6"  r="1.1" fill="currentColor"/>
+  <circle cx="18.4" cy="18.4" r="1.1" fill="currentColor"/>
+  <circle cx="18.4" cy="5.6"  r="1.1" fill="currentColor"/>
+  <circle cx="5.6"  cy="18.4" r="1.1" fill="currentColor"/>
+</svg>
