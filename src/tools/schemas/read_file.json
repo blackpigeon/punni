@@ -1,0 +1,25 @@
+{
+    "type": "function",
+    "function": {
+        "name": "read_file",
+        "description": "Read the contents of a file inside the workspace. Optionally limit to a line range.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative or absolute path to the file."
+                },
+                "startLine": {
+                    "type": "integer",
+                    "description": "1-based line to start reading from (inclusive). Omit to start at line 1."
+                },
+                "endLine": {
+                    "type": "integer",
+                    "description": "1-based line to stop reading at (inclusive). Omit to read to end of file."
+                }
+            },
+            "required": ["path"]
+        }
+    }
+}

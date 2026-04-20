@@ -1,0 +1,25 @@
+{
+    "type": "function",
+    "function": {
+        "name": "list_directory",
+        "description": "List the files and subdirectories inside a workspace directory.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative or absolute path to the directory."
+                },
+                "recursive": {
+                    "type": "boolean",
+                    "description": "When true, list recursively. Default: false."
+                },
+                "maxDepth": {
+                    "type": "integer",
+                    "description": "Maximum recursion depth when recursive is true. Default: 3."
+                }
+            },
+            "required": ["path"]
+        }
+    }
+}

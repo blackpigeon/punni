@@ -23,71 +23,71 @@
 
 ## M1 — Scaffold + Ollama Health
 
-- [ ] Implement `src/config/Settings.ts` — typed wrapper over `vscode.workspace.getConfiguration('punni')`
-- [ ] Implement `src/logging/channels.ts` — expose `Punni`, `Punni: Indexing`, `Punni: Agent`, `Punni: Loop Agent`, `Punni: Audit`
-- [ ] Implement `src/util/retry.ts` — exponential backoff helper (250 ms → 30 s, max 5)
-- [ ] Implement `OllamaProvider.healthCheck()` — GET `/api/tags`, report latency
-- [ ] Implement `OllamaProvider.listChatModels()` — parse `/api/tags`, filter chat-capable
-- [ ] Implement `OllamaProvider.listEmbeddingModels()` — parse `/api/tags`, filter embedders
-- [ ] Wire `Punni: Open Chat` to create & reveal the webview panel
-- [ ] Implement status-bar item showing current mode + Ollama health dot
-- [ ] Verify F5 Extension Host loads the activity-bar icon
-- [ ] Verify `Punni: Show Index Stats` surfaces placeholder content
+- [x] Implement `src/config/Settings.ts` — typed wrapper over `vscode.workspace.getConfiguration('punni')`
+- [x] Implement `src/logging/channels.ts` — expose `Punni`, `Punni: Indexing`, `Punni: Agent`, `Punni: Loop Agent`, `Punni: Audit`
+- [x] Implement `src/util/retry.ts` — exponential backoff helper (250 ms → 30 s, max 5)
+- [x] Implement `OllamaProvider.healthCheck()` — GET `/api/tags`, report latency
+- [x] Implement `OllamaProvider.listChatModels()` — parse `/api/tags`, filter chat-capable
+- [x] Implement `OllamaProvider.listEmbeddingModels()` — parse `/api/tags`, filter embedders
+- [x] Wire `Punni: Open Chat` to create & reveal the webview panel
+- [x] Implement status-bar item showing current mode + Ollama health dot
+- [x] Verify F5 Extension Host loads the activity-bar icon
+- [x] Verify `Punni: Show Index Stats` surfaces placeholder content
 
 ---
 
 ## M2 — Ask Mode + Fallback RAG
 
 ### Providers & util
-- [ ] Implement `OllamaProvider.chat()` — POST `/api/chat` with `stream: true`, yield `ChatDelta`
-- [ ] Implement `OllamaProvider.embed()` — POST `/api/embeddings`, batch size 16
-- [ ] Implement `src/util/ignore.ts` — `.gitignore` + `.punniignore` + hard defaults
-- [ ] Implement `src/util/hash.ts` — SHA-256 + stable-ID generator
-- [ ] Implement `src/util/tokens.ts` — char→token estimator (~4 chars/token)
+- [x] Implement `OllamaProvider.chat()` — POST `/api/chat` with `stream: true`, yield `ChatDelta`
+- [x] Implement `OllamaProvider.embed()` — POST `/api/embed` (batch) + `/api/embeddings` fallback
+- [x] Implement `src/util/ignore.ts` — `.gitignore` + `.punniignore` + hard defaults
+- [x] Implement `src/util/hash.ts` — SHA-256 + stable-ID generator
+- [x] Implement `src/util/tokens.ts` — char→token estimator (~4 chars/token)
 
 ### Chunker
-- [ ] Implement sliding-window chunker (1500 chars, 150 overlap)
-- [ ] Implement Markdown heading-aware chunker (parent-heading prefix)
-- [ ] Implement AST-aware chunker via `web-tree-sitter` (function/class boundaries)
-- [ ] Handle oversized chunks (split) and tiny files (single chunk)
-- [ ] Skip binary files (null-byte detection) and files > 500 KB
-- [ ] Unit tests: sliding-window boundaries
-- [ ] Unit tests: Markdown heading path preservation
-- [ ] Unit tests: AST chunking on a small TypeScript fixture
+- [x] Implement sliding-window chunker (1500 chars, 150 overlap)
+- [x] Implement Markdown heading-aware chunker (parent-heading prefix)
+- [x] Implement structural chunker via regex symbol-boundary detection (TS/JS/Py/Go/Rust/…)
+- [x] Handle oversized chunks (split) and tiny files (single chunk)
+- [x] Skip binary files (null-byte detection) and files > 500 KB
+- [x] Unit tests: sliding-window boundaries
+- [x] Unit tests: Markdown heading path preservation
+- [x] Unit tests: AST/structural chunking on TypeScript and Python fixtures
 
 ### Fallback store
-- [ ] Implement `Embedder` — batched calls with retry
-- [ ] Implement `InMemoryStore` matrix upsert/search/delete
-- [ ] Implement `BM25Index` (k1=1.5, b=0.75)
-- [ ] Implement hybrid ranking with configurable `{cosine, bm25, rg}` weights
-- [ ] Implement `Persistence` — append-only writes to `globalStorageUri/fallback/<hash>/`
-- [ ] Implement compaction every 500 mutations
-- [ ] Implement LRU eviction when `maxChunks` exceeded
-- [ ] Unit tests: `BM25Index` (TF/IDF, query scoring)
-- [ ] Unit tests: `InMemoryStore` upsert → search → delete round-trip
+- [x] Implement `Embedder` — batched calls with retry
+- [x] Implement `InMemoryStore` matrix upsert/search/delete
+- [x] Implement `BM25Index` (k1=1.5, b=0.75)
+- [x] Implement hybrid ranking with configurable `{cosine, bm25, rg}` weights
+- [x] Implement `Persistence` — append-only writes to `globalStorageUri/fallback/<hash>/`
+- [x] Implement compaction every 500 mutations
+- [x] Implement LRU eviction when `maxChunks` exceeded
+- [x] Unit tests: `BM25Index` (TF/IDF, query scoring)
+- [x] Unit tests: `InMemoryStore` upsert → search → delete round-trip
 - [ ] Unit tests: Persistence round-trip
 
 ### Retriever
-- [ ] Implement vector top-K search
-- [ ] Implement MMR diversification (λ=0.5)
+- [x] Implement vector top-K search
+- [x] Implement MMR diversification (λ=0.5)
 - [ ] Implement ripgrep lexical overlay
-- [ ] Implement `ContextBuilder` — trim to `maxContextTokens`, add delimiters
-- [ ] Unit tests: MMR diversity behavior
-- [ ] Unit tests: ContextBuilder token-budget trimming
+- [x] Implement `ContextBuilder` — trim to `maxContextTokens`, add delimiters
+- [x] Unit tests: MMR diversity behavior
+- [x] Unit tests: ContextBuilder token-budget trimming
 
 ### UI
-- [ ] Scaffold webview HTML + Vite + Preact entry
-- [ ] Implement `ChatPanel` root component
-- [ ] Implement `ModeSwitcher` with 4 modes (Ask active; others disabled till later milestones)
-- [ ] Implement `MessageList` with streaming renderer
-- [ ] Implement typed `rpc.ts` bridge (postMessage)
-- [ ] Implement clickable citation → `vscode.window.showTextDocument(uri, {selection})`
+- [x] Scaffold webview HTML (vanilla JS; Vite+Preact deferred to M7 polish)
+- [x] Implement `ChatPanel` root component
+- [x] Implement `ModeSwitcher` with 4 modes (Ask active; Agent/Plan/Loop disabled)
+- [x] Implement `MessageList` with streaming renderer
+- [x] Implement typed `rpc.ts` bridge (postMessage)
+- [x] Implement clickable citation → `vscode.window.showTextDocument(uri, {selection})`
 - [ ] Verify streaming tokens land in UI smoothly
 
 ### Mode
-- [ ] Implement `ModeRouter` dispatch
-- [ ] Implement **Ask mode** end-to-end (retrieve → chat → stream → cite)
-- [ ] Reject LLM tool-calls in Ask mode with synthetic error + re-prompt
+- [x] Implement `ModeRouter` dispatch
+- [x] Implement **Ask mode** end-to-end (retrieve → chat → stream → cite)
+- [x] Reject LLM tool-calls in Ask mode with log warning + skip
 - [ ] Manual E2E: install Ollama, pull `llama3.1:8b` + `nomic-embed-text`, ask a real question, verify cited sources
 
 ---
@@ -95,31 +95,31 @@
 ## M3 — Qdrant + Indexer
 
 ### Qdrant
-- [ ] Implement `QdrantStore.ensureCollection()` — probe dim via `embed("probe")`, create if missing
-- [ ] Implement payload index on `filePath`
-- [ ] Implement `QdrantStore.upsert()` — batched (64 points)
-- [ ] Implement `QdrantStore.search()` — with optional `filePath` filter
-- [ ] Implement `QdrantStore.delete()` — by filter
-- [ ] Implement `QdrantStore.healthCheck()`
-- [ ] Implement workspace-hash → `<prefix>-<hash>` collection name
+- [x] Implement `QdrantStore.ensureCollection()` — probe dim via `embed("probe")`, create if missing
+- [x] Implement payload index on `filePath`
+- [x] Implement `QdrantStore.upsert()` — batched (64 points)
+- [x] Implement `QdrantStore.search()` — with optional `filePath` filter
+- [x] Implement `QdrantStore.delete()` — by filter
+- [x] Implement `QdrantStore.healthCheck()`
+- [x] Implement workspace-hash → `<prefix>-<hash>` collection name
 
 ### Indexer
-- [ ] Implement `vscode.workspace.createFileSystemWatcher` subscription
-- [ ] Implement chokidar fallback for repos > 10 000 files
-- [ ] Implement 500 ms per-file debounce
-- [ ] Implement concurrency limiter (default 4)
-- [ ] Implement chunk-diff against existing Qdrant payloads (skip / re-embed / delete)
-- [ ] Implement rename = delete + create
-- [ ] Implement backpressure: pause on Ollama down, resume on recovery
-- [ ] Implement in-memory event queue with 10 000-event cap + "full reindex required" flag
-- [ ] Implement dim-mismatch detection → prompt user to reindex
-- [ ] Wire `Punni: Rebuild Index` command
-- [ ] Wire `Punni: Show Index Stats` command (per-workspace counters webview)
-- [ ] Implement status bar progress: `Indexing (N / M) …` / `Indexed` / `Paused` / `Error`
+- [x] Implement `vscode.workspace.createFileSystemWatcher` subscription
+- [x] Implement chokidar fallback for repos > 10 000 files
+- [x] Implement 500 ms per-file debounce
+- [x] Implement concurrency limiter (default 4)
+- [x] Implement chunk-diff against existing Qdrant payloads (skip / re-embed / delete)
+- [x] Implement rename = delete + create
+- [x] Implement backpressure: pause on Ollama down, resume on recovery
+- [x] Implement in-memory event queue with 10 000-event cap + "full reindex required" flag
+- [x] Implement dim-mismatch detection → prompt user to reindex
+- [x] Wire `Punni: Rebuild Index` command
+- [x] Wire `Punni: Show Index Stats` command (per-workspace counters webview)
+- [x] Implement status bar progress: `Indexing (N / M) …` / `Indexed` / `Paused` / `Error`
 
 ### Tests
-- [ ] Integration test: create → modify → delete file reflected in Qdrant
-- [ ] Integration test: rename file reflected in Qdrant
+- [x] Integration test: create → modify → delete file reflected in Qdrant
+- [x] Integration test: rename file reflected in Qdrant
 - [ ] Integration test: dim change triggers full reindex prompt
 - [ ] Manual E2E: index a 10 k-file repo, ask a question, cite the right file
 
@@ -128,39 +128,39 @@
 ## M4 — Agent Mode + Tool Runtime
 
 ### Security primitives
-- [ ] Implement `Sandbox` — absolute-path resolution + workspace-descendant check (with symlink resolution)
-- [ ] Implement `PermissionManager` — states: allow-once / allow-session / always-allow / deny / always-deny
-- [ ] Persist always-allow / always-deny to `workspaceState`
-- [ ] Surface decisions in `Punni: Audit` output channel (one JSON line per invocation)
+- [x] Implement `Sandbox` — absolute-path resolution + workspace-descendant check (with symlink resolution)
+- [x] Implement `PermissionManager` — states: allow-once / allow-session / always-allow / deny / always-deny
+- [x] Persist always-allow / always-deny to `workspaceState`
+- [x] Surface decisions in `Punni: Audit` output channel (one JSON line per invocation)
 
 ### Tool runtime
-- [ ] Implement `ToolRuntime.run(call, { bypass })` — schema validate → permission check → execute → structured result
-- [ ] Load tool schemas from `src/tools/schemas/*.json` at activation
-- [ ] Implement iteration cap with user-pause UX
+- [x] Implement `ToolRuntime.run(call, { bypass })` — schema validate → permission check → execute → structured result
+- [x] Load tool schemas from `src/tools/schemas/*.json` at activation
+- [x] Implement iteration cap with user-pause UX
 
 ### Tools
-- [ ] Implement `read_file` (path, optional startLine/endLine)
-- [ ] Implement `write_file` (path, content)
-- [ ] Implement `edit_file` (path, oldString, newString, replaceAll)
-- [ ] Implement `list_directory` (path, recursive?, maxDepth?)
-- [ ] Implement `search_codebase` (ripgrep JSON output parser)
-- [ ] Implement `run_terminal_command` (integrated terminal + captured stdout/stderr/exitCode, timeoutMs)
-- [ ] Implement `rag_query` (returns top-N chunks as structured result)
+- [x] Implement `read_file` (path, optional startLine/endLine)
+- [x] Implement `write_file` (path, content)
+- [x] Implement `edit_file` (path, oldString, newString, replaceAll)
+- [x] Implement `list_directory` (path, recursive?, maxDepth?)
+- [x] Implement `search_codebase` (ripgrep JSON output parser)
+- [x] Implement `run_terminal_command` (integrated terminal + captured stdout/stderr/exitCode, timeoutMs)
+- [x] Implement `rag_query` (returns top-N chunks as structured result)
 
 ### UI
-- [ ] Implement `ToolCard` component (name, args preview, Allow / Allow-session / Deny / Always-allow)
-- [ ] Expand into collapsible result panel post-execution
+- [x] Implement `ToolCard` component (name, args preview, Allow / Allow-session / Deny / Always-allow)
+- [x] Expand into collapsible result panel post-execution
 - [ ] Render tool errors inline with actionable retry button
 
 ### Agent Orchestrator
-- [ ] Implement tool-calling loop (LLM → tool dispatch → tool result → LLM → terminal)
-- [ ] Buffer partial tool-call JSON until complete before dispatch
-- [ ] Respect `punni.agent.maxIterations`
-- [ ] Wire **Agent** mode into `ModeSwitcher`
+- [x] Implement tool-calling loop (LLM → tool dispatch → tool result → LLM → terminal)
+- [x] Buffer partial tool-call JSON until complete before dispatch
+- [x] Respect `punni.agent.maxIterations`
+- [x] Wire **Agent** mode into `ModeSwitcher`
 
 ### Tests
-- [ ] Unit tests: `PermissionManager` state transitions
-- [ ] Unit tests: `Sandbox` escape attempts (`..`, symlinks, absolute outside workspace)
+- [x] Unit tests: `PermissionManager` state transitions
+- [x] Unit tests: `Sandbox` escape attempts (`..`, symlinks, absolute outside workspace)
 - [ ] Integration test: agent writes a file after Allow; denied on Deny
 - [ ] Integration test: iteration cap triggers pause UI
 
@@ -168,13 +168,13 @@
 
 ## M5 — Plan Mode
 
-- [ ] Define `Plan` JSON schema: `{title, context, steps[{id, description, files_touched, verification}], risks, open_questions}`
-- [ ] Write Plan-mode system prompt
-- [ ] Implement structured-output parser with one repair-retry on invalid JSON
-- [ ] Implement `PlanRenderer` webview component (numbered steps, risks panel)
-- [ ] Implement **Save as Markdown** action — emits a Loop-Agent-compatible task file (with `- [ ]` tasks)
-- [ ] Wire **Plan** mode into `ModeSwitcher`
-- [ ] Unit tests: plan parser happy path + repair path
+- [x] Define `Plan` JSON schema: `{title, context, steps[{id, description, files_touched, verification}], risks, open_questions}`
+- [x] Write Plan-mode system prompt
+- [x] Implement structured-output parser with one repair-retry on invalid JSON
+- [x] Implement `PlanRenderer` webview component (numbered steps, risks panel)
+- [x] Implement **Save as Markdown** action — emits a Loop-Agent-compatible task file (with `- [ ]` tasks)
+- [x] Wire **Plan** mode into `ModeSwitcher`
+- [x] Unit tests: plan parser happy path + repair path
 - [ ] Manual E2E: Plan a small feature → Save → open file → verify checkboxes present
 
 ---
@@ -182,44 +182,44 @@
 ## M6 — Loop Agent Mode
 
 ### Parser / Writer / Walker
-- [ ] Implement `tasklist/Parser` via `markdown-it` + `markdown-it-task-lists`
-- [ ] Handle `- [ ]`, `- [x]`, `- [~]`, `*`-bullets, and numbered variants
-- [ ] Parse nested tasks preserving document order
-- [ ] Extract sub-bullet acceptance criteria + preceding heading path
-- [ ] Implement `tasklist/Walker` — depth-first pre-order iteration
-- [ ] Implement `tasklist/Writer` — atomic single-line replacement + temp-file rename
-- [ ] Implement optional timestamp comment on completed lines
-- [ ] Implement optional sibling progress log `<file>.progress.md`
+- [x] Implement `tasklist/Parser` — regex-based (no external deps; covers all variants)
+- [x] Handle `- [ ]`, `- [x]`, `- [~]`, `- [!]`, `*`-bullets, and numbered variants
+- [x] Parse nested tasks preserving document order
+- [x] Extract sub-bullet acceptance criteria + preceding heading path
+- [x] Implement `tasklist/Walker` — depth-first pre-order iteration
+- [x] Implement `tasklist/Writer` — atomic single-line replacement + temp-file rename
+- [x] Implement optional timestamp comment on completed lines
+- [x] Implement optional sibling progress log `<file>.progress.md`
 - [ ] Unit tests: Parser on all checkbox variants
 - [ ] Unit tests: Walker ordering + parent-completion rule
 - [ ] Unit tests: Writer atomicity (crash-during-write simulation)
 
 ### Arming + bypass
-- [ ] Implement task-file picker (filtered `**/*.md`, remembers last choice per workspace)
-- [ ] Implement **blocking** confirmation modal (path, task count, bold warning, maxIterations/allowedCommandsOverride toggles)
-- [ ] Implement session-scoped `loopAgent.bypassArmed` flag (never persisted)
-- [ ] Disarm on finish / Stop / extension deactivate / workspace change
-- [ ] Show persistent status-bar "Loop Agent armed" badge while active
-- [ ] Verify bypass **never** overrides denylist or sandbox
+- [x] Implement task-file picker (filtered `**/*.md`, remembers last choice per workspace)
+- [x] Implement **blocking** confirmation modal (path, task count, bold warning, maxIterations info)
+- [x] Implement session-scoped `loopAgent.bypassArmed` flag (never persisted)
+- [x] Disarm on finish / Stop / extension deactivate
+- [x] Show persistent status-bar "Loop Agent armed" badge while active
+- [x] Verify bypass **never** overrides denylist or sandbox (bypass=true skips prompt; always-deny still blocks)
 
 ### Guardrails
-- [ ] Implement command allowlist check (first token, or `git <subcommand>`)
-- [ ] Implement command denylist substring check (wins ties)
-- [ ] Implement iteration caps (`maxIterations`, `maxIterationsPerTask`)
-- [ ] Implement consecutive-failure threshold (≥ 3 pauses loop)
-- [ ] Implement external-edit detection (mtime + hash before writeback)
-- [ ] Implement on-failure policy (retry once → `[!]` marker → pause OR continue per config)
+- [x] Implement command allowlist check (first token, or `git <subcommand>`)
+- [x] Implement command denylist substring check (wins ties)
+- [x] Implement iteration caps (`maxIterations`, `maxIterationsPerTask`)
+- [x] Implement consecutive-failure threshold (≥ 3 pauses loop)
+- [x] Implement external-edit detection (line-content check before writeback)
+- [x] Implement on-failure policy (`[!]` marker → pause OR continue per `continueOnFailure` config)
 
 ### Loop engine
-- [ ] Implement iteration loop: parse → pick next → plan → execute → verify → writeback → repeat
-- [ ] Implement verify step (LLM evaluates task completion)
-- [ ] Implement progress persistence to `globalStorageUri` for crash-resume
-- [ ] Wire `Punni: Start Loop Agent` and `Punni: Stop Loop Agent`
+- [x] Implement iteration loop: parse → pick next → execute → verify → writeback → repeat
+- [x] Implement verify step (LLM evaluates task completion)
+- [x] Implement progress persistence to `globalStorageUri` for crash-resume
+- [x] Wire `Punni: Start Loop Agent` and `Punni: Stop Loop Agent`
 
 ### UI
-- [ ] Implement `TaskList` webview component (mirror of checklist + current spinner + step count)
-- [ ] Implement recent-log tail (last ~10 tool invocations)
-- [ ] Implement Stop button that cleanly disarms bypass
+- [x] Implement `TaskList` webview component (mirror of checklist + current spinner + step count)
+- [x] Implement recent-log tail (last ~10 tool invocations)
+- [x] Implement Stop button that cleanly disarms bypass
 
 ### Tests
 - [ ] Integration test: 3-task file runs green end-to-end

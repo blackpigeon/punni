@@ -28,8 +28,10 @@ export interface PointPayload {
 }
 
 export interface Filter {
-    filePath?: string;
-    ids?: string[];
+    filePath?:  string;
+    ids?:       string[];
+    /** Optional query text for BM25 scoring in InMemoryStore. Ignored by QdrantStore. */
+    queryText?: string;
 }
 
 export interface ScoredPoint extends Point {

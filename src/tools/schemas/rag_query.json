@@ -1,0 +1,21 @@
+{
+    "type": "function",
+    "function": {
+        "name": "rag_query",
+        "description": "Retrieve the most relevant code chunks from the workspace index for a given query.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The natural-language or code query to retrieve context for."
+                },
+                "topK": {
+                    "type": "integer",
+                    "description": "Number of chunks to retrieve. Default: 5."
+                }
+            },
+            "required": ["query"]
+        }
+    }
+}

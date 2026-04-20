@@ -1,0 +1,21 @@
+{
+    "type": "function",
+    "function": {
+        "name": "run_terminal_command",
+        "description": "Execute a shell command in the workspace root and return stdout, stderr, and exit code.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "The shell command to execute."
+                },
+                "timeoutMs": {
+                    "type": "integer",
+                    "description": "Maximum execution time in milliseconds. Default: 30000."
+                }
+            },
+            "required": ["command"]
+        }
+    }
+}

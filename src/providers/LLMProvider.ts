@@ -16,11 +16,20 @@ export interface HealthStatus {
     latencyMs?: number;
 }
 
+export interface ToolCallSpec {
+    id:        string;
+    name:      string;
+    arguments: Record<string, unknown>;
+}
+
 export interface ChatMessage {
-    role: 'system' | 'user' | 'assistant' | 'tool';
-    content: string;
+    role:       'system' | 'user' | 'assistant' | 'tool';
+    content:    string;
+    /** Present on role='assistant' messages that contain tool invocations. */
+    toolCalls?: ToolCallSpec[];
+    /** Present on role='tool' messages (result messages). */
     toolCallId?: string;
-    toolName?: string;
+    toolName?:   string;
 }
 
 export interface ChatRequest {

@@ -1,8 +1,8 @@
 # Punni — VS Code Extension Specification
 
-> **Version:** 0.1.0 (Phase 1 design)
+> **Version:** 0.1.2 (Phase 1 design — added multimodal attachment & VLM pipeline)
 > **Status:** Draft
-> **Last updated:** 2026-04-15
+> **Last updated:** 2026-04-18
 
 ---
 
@@ -18,6 +18,8 @@
     - 4.4 [Vector DB Update Strategy (Best Practice)](#44-vector-db-update-strategy-best-practice)
     - 4.5 [Fallback Retrieval (No Vector DB)](#45-fallback-retrieval-no-vector-db)
     - 4.6 [Configuration](#46-configuration)
+    - 4.7 [Session Management](#47-session-management)
+    - 4.8 [Multimodal Input & Attachment Pipeline](#48-multimodal-input--attachment-pipeline)
 5. [Non-Functional Requirements](#5-non-functional-requirements)
 6. [UI/UX Design](#6-uiux-design)
 7. [Tool System](#7-tool-system)
@@ -180,7 +182,7 @@ Users explicitly choose a mode before sending a prompt. The mode determines whic
 
 - Full tool access (see [§7 Tool System](#7-tool-system)).
 - Each tool call surfaces an inline permission card in the webview: **Allow once / Allow for session / Deny / Always allow this tool**.
-- Session-scoped allowances expire when the webview is closed or the workspace folder changes.
+- Tool-permission session-scoped allowances expire when the webview is closed or the workspace folder changes. (This "session" refers to tool permissions only — see §4.7 for chat session management.)
 - Tool output is rendered as a collapsible card with the tool name, arguments (truncated), and result preview.
 - Agent loop has a configurable iteration cap (`punni.agent.maxIterations`, default 25) to prevent runaway.
 
@@ -506,6 +508,11 @@ All settings live under the `punni.*` namespace in VS Code's settings.
   "punni.loopAgent.continueOnFailure": false,
   "punni.loopAgent.writeProgressLog":  true,
 
+  // ─── Vision-Language Model (VLM) ────────────────────────
+  "punni.vlm.model":             "",          // e.g. "llava:13b", "moondream", "bakllava"
+                                              // empty → use punni.ollama.chatModel (if it supports vision)
+  "punni.vlm.maxImages":         5,           // hard cap on images per message; enforced in UI
+
   // ─── UI / UX ─────────────────────────────────────────────
   "punni.ui.streaming":          true,
   "punni.ui.codeTheme":          "auto",
@@ -516,6 +523,132 @@ All settings live under the `punni.*` namespace in VS Code's settings.
 ```
 
 A corresponding `package.json` `contributes.configuration` block exposes these with descriptions, enums, and defaults.
+
+---
+
+### 4.7 Session Management
+
+Punni supports **multiple named chat sessions per workspace**. Each session has its own conversation history, mode selection, and name, and sessions persist across VS Code restarts.
+
+#### 4.7.1 Session data model
+
+```ts
+interface SessionData {
+    id:        string;      // UUID v4, assigned at creation
+    name:      string;      // User-editable label, default "Session N"
+    createdAt: number;      // Unix timestamp ms
+    mode:      PunniMode;   // Last-used mode for this session
+    messages:  SessionMessage[];
+}
+
+interface SessionMessage {
+    role:      'user' | 'assistant' | 'error';
+    content:   string;
+    timestamp: number;      // Unix timestamp ms
+}
+```
+
+#### 4.7.2 Session lifecycle
+
+| Action | Behaviour |
+|---|---|
+| **New session** | Creates a `SessionData` with a fresh UUID, default name "Session N", mode `ask`, and an empty message array. Immediately becomes the active session. |
+| **Switch session** | Sets `_activeId` to the chosen session; the webview receives a `loadSession` message and replays the full message history. |
+| **Delete session** | Removes the session; if it was active, the most-recently-created remaining session becomes active. If no sessions remain after deletion, a fresh session is auto-created to ensure at least one always exists. |
+| **Rename session** | Updates `SessionData.name` in place. |
+| **Mode change** | Stored per-session via `setMode()`; restored when switching back to that session. |
+
+#### 4.7.3 Persistence
+
+- Sessions are persisted to `vscode.Memento` (`workspaceState`) under the key `punni.sessions.v1` as `{ sessions: SessionData[], activeId: string }`.
+- Writes are synchronous to the Memento on every mutation (create, switch, delete, rename, append message, set mode).
+- On activation, the last-active session is restored; if no stored data exists, one session is auto-created.
+
+#### 4.7.4 Single webview panel constraint
+
+There is **one chat webview panel** per VS Code window. Calling `Punni: Open Chat` when the panel already exists reveals the existing panel rather than opening a second one. Multiple sessions are exposed through the Sessions tab in the sidebar, not through separate panels.
+
+#### 4.7.5 Current limitation — LLM conversation history
+
+Session messages are **stored and replayed in the UI** but are **not currently forwarded to the LLM**. Each LLM call is sent as a single-turn request (system prompt + current user query + RAG context). Multi-turn conversation context is reserved as a Phase 2 enhancement (see §15, item 11).
+
+---
+
+### 4.8 Multimodal Input & Attachment Pipeline
+
+Punni supports attaching image files and PDF documents to a chat message. Attached content is pre-processed before the final prompt is sent to the chat model.
+
+#### 4.8.1 Supported attachment types
+
+| Type | Extensions | Processing path |
+|---|---|---|
+| **Raster image** | `.png` `.jpg` `.jpeg` `.gif` `.webp` | VLM context extraction → chat model |
+| **PDF** | `.pdf` | VLM context extraction (per-page rendering) → chat model |
+| **Text / code / Markdown** | `.txt` `.md` `.ts` `.py` `.js` etc. | Inline into prompt directly → chat model |
+
+Maximum images per message: `punni.vlm.maxImages` (default 5). PDFs count as one attachment each; their page count does not affect the image cap.
+
+#### 4.8.2 VLM context extraction (images & PDFs)
+
+When one or more image or PDF attachments are present:
+
+1. **Intent analysis** — Punni sends the user's text prompt to the chat model (without attachments) with a lightweight meta-prompt asking: *"What visual or document context is needed from the attached file(s) to answer this request?"* The response is a short natural-language query (the **VLM query**).
+2. **VLM call** — the VLM query plus each attachment (as base-64 encoded data URL) is sent to the model specified in `punni.vlm.model` via Ollama's multimodal `/api/chat` endpoint. If `punni.vlm.model` is empty, the chat model (`punni.ollama.chatModel`) is used directly (it must support vision).
+3. **Context assembly** — the VLM returns a textual description / analysis of each attachment. These are concatenated with clear delimiters:
+    ```
+    === attachment: diagram.png (VLM analysis) ===
+    The diagram shows a three-tier architecture with …
+    === end ===
+    ```
+4. **Final LLM call** — the assembled VLM context is prepended to the RAG context and the combined payload is sent to the chat model along with the original user prompt to produce the final answer.
+
+#### 4.8.3 Text file attachments
+
+When an attachment is a text-based file (no visual content):
+
+1. The file contents are read from disk.
+2. The contents are inlined directly into the prompt payload under a delimiter:
+    ```
+    === attachment: notes.md ===
+    <file contents>
+    === end ===
+    ```
+3. No VLM call is made. The text is treated identically to RAG context and subject to the same `punni.rag.maxContextTokens` budget.
+
+#### 4.8.4 PDF rendering
+
+- Phase 1: PDFs are rendered page-by-page to PNG using the `pdfjs-dist` library (bundled, no native dep) and each page image is passed to the VLM individually (up to a configurable max pages cap, default 10 pages).
+- Page images beyond the cap trigger a user-visible warning: *"PDF has N pages; only the first 10 were analysed."*
+
+#### 4.8.5 Data flow with attachments
+
+```
+User prompt + attachments
+        │
+        ▼
+ AttachmentResolver
+  ├── image/PDF? ──► VLM intent query ──► VLM call ──► VLM context text
+  └── text file? ──► read file ──────────────────────► inline text
+        │
+        ▼
+ ContextBuilder (RAG context + VLM context + inline text)
+        │
+        ▼
+ Chat model → final answer → Webview
+```
+
+#### 4.8.6 Configuration
+
+See §4.6 for `punni.vlm.model` and `punni.vlm.maxImages`. Additional settings:
+
+```jsonc
+"punni.vlm.pdfMaxPages": 10   // max pages to render and analyse per PDF attachment
+```
+
+#### 4.8.7 UI affordances
+
+- See §6.2 for paste-to-attach, "+" button, and attachment strip.
+- If `punni.vlm.model` is not set and the active chat model does not appear to support vision, a warning icon appears on the attachment strip with a tooltip: *"No VLM configured — image/PDF analysis may fail. Set punni.vlm.model in settings."*
 
 ---
 
@@ -563,6 +696,7 @@ A corresponding `package.json` `contributes.configuration` block exposes these w
 
 - **Activity Bar icon** — custom Punni logo opens the primary sidebar view.
 - **Primary sidebar: "Punni Chat"** — the main chat webview.
+- **Primary sidebar: "Punni Sessions"** — lists all sessions for the current workspace (sorted newest-first); supports New, Switch, Delete, Rename actions (see §4.7).
 - **Secondary panel: "Punni: Tasks"** — visible only while Loop Agent is active; shows the checklist mirror.
 - **Status bar** — indexing progress + mode indicator.
 - **Command Palette** — all major actions: `Punni: Open Chat`, `Punni: Rebuild Index`, `Punni: Start Loop Agent`, `Punni: Stop Loop Agent`, `Punni: Show Index Stats`.
@@ -589,9 +723,19 @@ A corresponding `package.json` `contributes.configuration` block exposes these w
 │   └────────────────────────────────────┘ │
 │                                          │
 ├──────────────────────────────────────────┤
-│ Type a message…                    [⇧↵]  │  ← input box + send
+│ ┌──────────────────────────────────────┐ │
+│ │ [img1.png ✕] [diagram.pdf ✕]         │ │  ← attachment preview strip (visible when
+│ └──────────────────────────────────────┘ │     attachments are present)
+│ [+]  Type a message…              [⇧↵]  │  ← [+] opens file picker; paste image direct
 └──────────────────────────────────────────┘
 ```
+
+**Attachment UI rules:**
+
+- **Paste to attach** — pasting an image from the clipboard (PNG/JPG/GIF/WEBP) adds it to the attachment strip. Limit: `punni.vlm.maxImages` (default 5) images per message; once reached, paste is silently ignored and the strip shows a badge `5/5`.
+- **"+" button** — opens VS Code's native file picker filtered to `*.png,*.jpg,*.jpeg,*.gif,*.webp,*.pdf,*.txt,*.md` and common text extensions. Multiple files can be selected.
+- **Attachment strip** — each attachment renders as a pill with a thumbnail (images) or file icon (PDF / text) and a `✕` dismiss button.
+- **Sending** — when the user submits, attachments are resolved through the pipeline described in §4.8 before the message reaches the LLM.
 
 ### 6.3 Loop Agent progress view
 
@@ -795,7 +939,7 @@ Full schemas live in `src/tools/schemas/*.json` and are loaded at activation.
 | State | Scope | Storage |
 |---|---|---|
 | **Allow once** | current tool call only | in-memory |
-| **Allow for session** | until webview close or workspace change | in-memory |
+| **Allow for session** | until webview close or workspace change (tool-permission scope; independent of chat session — see §4.7) | in-memory |
 | **Always allow (this tool)** | persistent across restarts | `workspaceState` |
 | **Deny** | current tool call only | in-memory |
 | **Always deny** | persistent across restarts | `workspaceState` |
@@ -949,6 +1093,10 @@ punni/
 │   │   ├── Retriever.ts                ← vector + lexical hybrid + MMR
 │   │   ├── Indexer.ts                  ← file watcher, debounce, diff-upsert
 │   │   └── ContextBuilder.ts           ← token-budget trimming, delimiters
+│   ├── multimodal/
+│   │   ├── AttachmentResolver.ts       ← routes attachments: VLM path vs inline text
+│   │   ├── VlmClient.ts                ← calls Ollama multimodal /api/chat for images/PDFs
+│   │   └── PdfRenderer.ts              ← pdfjs-dist page-to-PNG renderer
 │   ├── tools/
 │   │   ├── index.ts                    ← tool registry
 │   │   ├── ToolRuntime.ts              ← execution + permission gate
@@ -977,8 +1125,11 @@ punni/
 │   │   │   │   ├── ModeSwitcher.tsx
 │   │   │   │   ├── MessageList.tsx
 │   │   │   │   ├── ToolCard.tsx
-│   │   │   │   └── TaskList.tsx
-│   │   │   └── rpc.ts                  ← typed postMessage bridge
+│   │   │   │   ├── TaskList.tsx
+│   │   │   │   └── AttachmentStrip.tsx ← image/PDF/text pill list + paste handler
+│   │   │   └── rpc.ts                  ← typed postMessage bridge + SessionData / SessionMessage types
+│   │   ├── SessionManager.ts           ← create / switch / delete / rename sessions; workspaceState persistence
+│   │   ├── SidebarProvider.ts          ← Sessions tab webview tree with New / Switch / Delete / Rename actions
 │   │   ├── statusBar.ts
 │   │   └── commands.ts                 ← command palette registrations
 │   ├── telemetry/
@@ -1068,6 +1219,7 @@ Phase 2 milestones (not scoped here): multi-provider LLM, multi-vector-store, co
 8. **Telemetry opt-in** — the reserved `punni.telemetry.enabled` setting ships as `false` with all code paths no-op; if the community wants usage analytics later, the plumbing is in place.
 9. **Model capabilities detection** — some Ollama models do not support function/tool calling well. We should probe via a capability matrix shipped with known-good models and warn when the user picks a weak one.
 10. **Context-window-aware retrieval** — `punni.rag.maxContextTokens` currently assumes a generous budget; smarter adaptation per model's actual context window is a Phase 2 item.
+11. **Multi-turn LLM conversation history** — `SessionData.messages` stores full per-session conversation history in the UI, but LLM calls are currently single-turn (only the current user query + RAG context are sent). Phase 2 should thread prior turns into the `messages` array sent to the LLM, trimmed to fit the model's context window.
 
 ---
 
@@ -1083,6 +1235,8 @@ Phase 2 milestones (not scoped here): multi-provider LLM, multi-vector-store, co
 | **Tool** | A callable primitive the LLM can invoke (read a file, run a command, …). |
 | **Mode** | A user-selected operating envelope: Ask, Agent, Plan, or Loop Agent. |
 | **Bypass (Loop Agent)** | Session-scoped flag that suppresses per-action permission prompts for allowlisted tools. |
+| **VLM** | Vision-Language Model — a multimodal LLM capable of understanding both images and text (e.g. LLaVA, Moondream, BakLLaVA). |
+| **Attachment** | A file (image, PDF, or text) the user adds to a chat message to provide additional context. |
 
 ## Appendix B — Example `.punniignore`
 
@@ -1101,8 +1255,10 @@ coverage/
 vendor/
 third_party/
 
-# Anything Punni should treat as binary
-*.pdf
+# Anything Punni should treat as binary and skip during RAG indexing
+# Note: *.pdf is NOT listed here by default — remove the entry below if you want
+# Punni to index PDF text via pdfjs-dist. PDFs attached directly to a chat message
+# are always processed by the VLM pipeline regardless of this setting.
 *.docx
 *.xlsx
 ```

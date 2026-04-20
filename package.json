@@ -46,15 +46,9 @@
     "views": {
       "punni": [
         {
-          "id": "punni.chat",
-          "name": "Chat",
-          "type": "webview"
-        },
-        {
-          "id": "punni.tasks",
-          "name": "Tasks",
           "type": "webview",
-          "when": "punni.loopAgent.active"
+          "id": "punni.sidebar",
+          "name": "Punni"
         }
       ]
     },
@@ -90,6 +84,14 @@
       {
         "command": "punni.showIndexStats",
         "title": "Punni: Show Index Stats"
+      },
+      {
+        "command": "punni.openSettings",
+        "title": "Punni: Settings"
+      },
+      {
+        "command": "punni.newSession",
+        "title": "Punni: New Session"
       }
     ],
     "configuration": {
@@ -241,6 +243,21 @@
           "default": true,
           "description": "Write a <task-file>.progress.md sibling log with per-task summaries."
         },
+        "punni.vlm.model": {
+          "type": "string",
+          "default": "",
+          "description": "Ollama model tag for Vision-Language Model (VLM) analysis of images and PDFs. Leave empty to use the chat model (it must support vision)."
+        },
+        "punni.vlm.maxImages": {
+          "type": "number",
+          "default": 5,
+          "description": "Maximum number of images that can be attached per chat message."
+        },
+        "punni.vlm.pdfMaxPages": {
+          "type": "number",
+          "default": 10,
+          "description": "Maximum number of PDF pages to extract text from per attachment."
+        },
         "punni.ui.streaming": {
           "type": "boolean",
           "default": true,
@@ -266,7 +283,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts,.tsx",
     "test": "vitest run",
-    "test:integration": "node ./out/test/runIntegration.js",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "package": "vsce package"
   },
   "devDependencies": {

@@ -1,0 +1,29 @@
+{
+    "type": "function",
+    "function": {
+        "name": "search_codebase",
+        "description": "Search for a regular expression pattern across files in the workspace using ripgrep. Returns file paths, line numbers, and matching lines.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": "Regular expression pattern to search for."
+                },
+                "glob": {
+                    "type": "string",
+                    "description": "Glob pattern to restrict which files are searched (e.g. '**/*.ts'). Optional."
+                },
+                "caseInsensitive": {
+                    "type": "boolean",
+                    "description": "When true, search case-insensitively. Default: false."
+                },
+                "maxResults": {
+                    "type": "integer",
+                    "description": "Maximum number of matches to return. Default: 100."
+                }
+            },
+            "required": ["pattern"]
+        }
+    }
+}

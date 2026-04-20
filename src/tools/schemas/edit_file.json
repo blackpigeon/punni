@@ -1,0 +1,29 @@
+{
+    "type": "function",
+    "function": {
+        "name": "edit_file",
+        "description": "Replace exact string occurrences in a file. Fails if oldString is not found.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative or absolute path to the file to edit."
+                },
+                "oldString": {
+                    "type": "string",
+                    "description": "The exact text to search for (must be unique in the file unless replaceAll is true)."
+                },
+                "newString": {
+                    "type": "string",
+                    "description": "The replacement text."
+                },
+                "replaceAll": {
+                    "type": "boolean",
+                    "description": "When true, replace every occurrence of oldString. Default: false."
+                }
+            },
+            "required": ["path", "oldString", "newString"]
+        }
+    }
+}
