@@ -1,309 +1,374 @@
 {
-  "name": "punni",
-  "displayName": "Punni",
-  "description": "Local-first agentic coding AI for VS Code. Ollama + Qdrant RAG with Ask, Agent, Plan, and Loop Agent modes.",
-  "version": "0.0.1",
-  "publisher": "blackpigeon",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/blackpigeon/punni.git"
-  },
-  "engines": {
-    "vscode": "^1.85.0",
-    "node": ">=20"
-  },
-  "categories": [
-    "AI",
-    "Chat",
-    "Programming Languages",
-    "Machine Learning",
-    "Other"
-  ],
-  "keywords": [
-    "ai",
-    "agent",
-    "copilot",
-    "ollama",
-    "qdrant",
-    "rag",
-    "local-llm"
-  ],
-  "main": "./out/extension.js",
-  "activationEvents": [
-    "onStartupFinished"
-  ],
-  "contributes": {
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "punni",
-          "title": "Punni",
-          "icon": "media/icon.svg"
-        }
-      ]
+    "name": "punni",
+    "displayName": "Punni",
+    "description": "Local-first agentic coding AI for VS Code. Ollama + Qdrant RAG with Ask, Agent, Plan, and Loop Agent modes.",
+    "version": "0.0.1",
+    "publisher": "blackpigeon",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/blackpigeon/punni.git"
     },
-    "views": {
-      "punni": [
-        {
-          "type": "webview",
-          "id": "punni.sidebar",
-          "name": "Punni"
-        }
-      ]
+    "engines": {
+        "vscode": "^1.116.0",
+        "node": ">=20"
     },
-    "commands": [
-      {
-        "command": "punni.openChat",
-        "title": "Punni: Open Chat"
-      },
-      {
-        "command": "punni.setMode.ask",
-        "title": "Punni: Switch to Ask Mode"
-      },
-      {
-        "command": "punni.setMode.agent",
-        "title": "Punni: Switch to Agent Mode"
-      },
-      {
-        "command": "punni.setMode.plan",
-        "title": "Punni: Switch to Plan Mode"
-      },
-      {
-        "command": "punni.loopAgent.start",
-        "title": "Punni: Start Loop Agent"
-      },
-      {
-        "command": "punni.loopAgent.stop",
-        "title": "Punni: Stop Loop Agent"
-      },
-      {
-        "command": "punni.rebuildIndex",
-        "title": "Punni: Rebuild Index"
-      },
-      {
-        "command": "punni.showIndexStats",
-        "title": "Punni: Show Index Stats"
-      },
-      {
-        "command": "punni.openSettings",
-        "title": "Punni: Settings"
-      },
-      {
-        "command": "punni.newSession",
-        "title": "Punni: New Session"
-      }
+    "categories": [
+        "AI",
+        "Chat",
+        "Programming Languages",
+        "Machine Learning",
+        "Other"
     ],
-    "configuration": {
-      "title": "Punni",
-      "properties": {
-        "punni.ollama.url": {
-          "type": "string",
-          "default": "http://localhost:11434",
-          "description": "Base URL of the Ollama HTTP API."
+    "keywords": [
+        "ai",
+        "agent",
+        "copilot",
+        "ollama",
+        "qdrant",
+        "rag",
+        "local-llm"
+    ],
+    "main": "./out/extension.js",
+    "activationEvents": [
+        "onStartupFinished",
+        "onChatParticipant:blackpigeon.punni.chat"
+    ],
+    "contributes": {
+        "chatParticipants": [
+            {
+                "id": "blackpigeon.punni.chat",
+                "name": "punni",
+                "fullName": "Punni",
+                "description": "Local-first coding assistant with Ask, Plan, and Agent modes.",
+                "isSticky": true,
+                "commands": [
+                    {
+                        "name": "ask",
+                        "description": "Answer questions about the current codebase."
+                    },
+                    {
+                        "name": "plan",
+                        "description": "Draft an implementation plan using codebase context."
+                    },
+                    {
+                        "name": "agent",
+                        "description": "Run tool-using agent mode with automatic permission policy."
+                    }
+                ]
+            }
+        ],
+        "viewsContainers": {
+            "activitybar": [
+                {
+                    "id": "punni",
+                    "title": "Punni",
+                    "icon": "media/icon.svg"
+                }
+            ]
         },
-        "punni.ollama.chatModel": {
-          "type": "string",
-          "default": "llama3.1:8b-instruct-q4_K_M",
-          "description": "Ollama model tag used for chat."
+        "views": {
+            "punni": [
+                {
+                    "type": "webview",
+                    "id": "punni.sidebar",
+                    "name": "Punni",
+                    "icon": "media/icon.svg"
+                }
+            ]
         },
-        "punni.ollama.embeddingModel": {
-          "type": "string",
-          "default": "nomic-embed-text",
-          "description": "Ollama model tag used for embeddings."
-        },
-        "punni.ollama.requestTimeoutMs": {
-          "type": "number",
-          "default": 120000,
-          "description": "Request timeout for Ollama calls (ms)."
-        },
-        "punni.ollama.keepAliveSec": {
-          "type": "number",
-          "default": 600,
-          "description": "keep_alive seconds passed to Ollama to keep the model warm."
-        },
-        "punni.qdrant.url": {
-          "type": "string",
-          "default": "",
-          "description": "Qdrant base URL. Leave empty to use the in-memory fallback retriever."
-        },
-        "punni.qdrant.apiKey": {
-          "type": "string",
-          "default": "",
-          "description": "Optional Qdrant API key. Prefer VS Code SecretStorage for real deployments."
-        },
-        "punni.qdrant.collectionPrefix": {
-          "type": "string",
-          "default": "punni",
-          "description": "Prefix for per-workspace Qdrant collection names."
-        },
-        "punni.qdrant.distance": {
-          "type": "string",
-          "enum": ["Cosine", "Euclid", "Dot"],
-          "default": "Cosine",
-          "description": "Distance metric for the Qdrant collection."
-        },
-        "punni.rag.chunkSize": {
-          "type": "number",
-          "default": 1500,
-          "description": "Maximum chunk size in characters."
-        },
-        "punni.rag.chunkOverlap": {
-          "type": "number",
-          "default": 150,
-          "description": "Chunk overlap in characters for sliding-window chunking."
-        },
-        "punni.rag.topK": {
-          "type": "number",
-          "default": 12,
-          "description": "Initial top-K retrieved before MMR re-ranking."
-        },
-        "punni.rag.topN": {
-          "type": "number",
-          "default": 6,
-          "description": "Final number of chunks after MMR re-ranking."
-        },
-        "punni.rag.mmrLambda": {
-          "type": "number",
-          "default": 0.5,
-          "description": "MMR lambda (0 = max diversity, 1 = max relevance)."
-        },
-        "punni.rag.maxContextTokens": {
-          "type": "number",
-          "default": 8000,
-          "description": "Approximate token budget for injected context."
-        },
-        "punni.rag.fallback.maxChunks": {
-          "type": "number",
-          "default": 20000,
-          "description": "Maximum chunks kept in the in-memory fallback retriever before LRU eviction."
-        },
-        "punni.indexer.debounceMs": {
-          "type": "number",
-          "default": 500,
-          "description": "File-change debounce window (ms)."
-        },
-        "punni.indexer.maxConcurrency": {
-          "type": "number",
-          "default": 4,
-          "description": "Maximum concurrent file-indexing jobs."
-        },
-        "punni.indexer.extraIgnore": {
-          "type": "array",
-          "items": { "type": "string" },
-          "default": [],
-          "description": "Additional ignore patterns on top of .gitignore and .punniignore."
-        },
-        "punni.agent.maxIterations": {
-          "type": "number",
-          "default": 25,
-          "description": "Maximum tool-call iterations per Agent-mode turn."
-        },
-        "punni.agent.defaultPermission": {
-          "type": "string",
-          "enum": ["ask", "allow", "deny"],
-          "default": "ask",
-          "description": "Default permission decision for new tool invocations in Agent mode."
-        },
-        "punni.loopAgent.maxIterations": {
-          "type": "number",
-          "default": 200,
-          "description": "Global iteration cap across all tasks in a single Loop Agent run."
-        },
-        "punni.loopAgent.maxIterationsPerTask": {
-          "type": "number",
-          "default": 30,
-          "description": "Maximum iterations per individual task."
-        },
-        "punni.loopAgent.allowedCommands": {
-          "type": "array",
-          "items": { "type": "string" },
-          "default": [
-            "npm", "pnpm", "yarn", "node", "tsc",
-            "eslint", "prettier", "pytest", "python",
-            "git status", "git diff", "git log"
-          ],
-          "description": "Allowlist of command prefixes Loop Agent may run while armed."
-        },
-        "punni.loopAgent.deniedCommands": {
-          "type": "array",
-          "items": { "type": "string" },
-          "default": [
-            "rm -rf /", "sudo", "git push", "git reset --hard", "git clean -fd"
-          ],
-          "description": "Hard denylist substrings; never bypass, even when armed."
-        },
-        "punni.loopAgent.continueOnFailure": {
-          "type": "boolean",
-          "default": false,
-          "description": "If true, mark a failing task with [!] and continue instead of pausing."
-        },
-        "punni.loopAgent.writeProgressLog": {
-          "type": "boolean",
-          "default": true,
-          "description": "Write a <task-file>.progress.md sibling log with per-task summaries."
-        },
-        "punni.vlm.model": {
-          "type": "string",
-          "default": "",
-          "description": "Ollama model tag for Vision-Language Model (VLM) analysis of images and PDFs. Leave empty to use the chat model (it must support vision)."
-        },
-        "punni.vlm.maxImages": {
-          "type": "number",
-          "default": 5,
-          "description": "Maximum number of images that can be attached per chat message."
-        },
-        "punni.vlm.pdfMaxPages": {
-          "type": "number",
-          "default": 10,
-          "description": "Maximum number of PDF pages to extract text from per attachment."
-        },
-        "punni.ui.streaming": {
-          "type": "boolean",
-          "default": true,
-          "description": "Stream tokens to the chat UI as they arrive."
-        },
-        "punni.logLevel": {
-          "type": "string",
-          "enum": ["error", "warn", "info", "debug"],
-          "default": "info",
-          "description": "Verbosity of Punni output channels."
-        },
-        "punni.telemetry.enabled": {
-          "type": "boolean",
-          "default": false,
-          "description": "Reserved. No telemetry is sent in Phase 1 regardless of this setting."
+        "commands": [
+            {
+                "command": "punni.openChat",
+                "title": "Punni: Open Chat View"
+            },
+            {
+                "command": "punni.openLegacyChat",
+                "title": "Punni: Open Legacy Chat"
+            },
+            {
+                "command": "punni.setMode.ask",
+                "title": "Punni: Switch to Ask Mode"
+            },
+            {
+                "command": "punni.setMode.agent",
+                "title": "Punni: Switch to Agent Mode"
+            },
+            {
+                "command": "punni.setMode.plan",
+                "title": "Punni: Switch to Plan Mode"
+            },
+            {
+                "command": "punni.loopAgent.start",
+                "title": "Punni: Start Loop Agent"
+            },
+            {
+                "command": "punni.loopAgent.stop",
+                "title": "Punni: Stop Loop Agent"
+            },
+            {
+                "command": "punni.rebuildIndex",
+                "title": "Punni: Rebuild Index"
+            },
+            {
+                "command": "punni.showIndexStats",
+                "title": "Punni: Show Index Stats"
+            },
+            {
+                "command": "punni.showOllamaModels",
+                "title": "Punni: Show Ollama Models"
+            },
+            {
+                "command": "punni.openSettings",
+                "title": "Punni: Settings"
+            },
+            {
+                "command": "punni.newSession",
+                "title": "Punni: New Session"
+            }
+        ],
+        "configuration": {
+            "title": "Punni",
+            "properties": {
+                "punni.ollama.url": {
+                    "type": "string",
+                    "default": "http://localhost:11434",
+                    "description": "Base URL of the Ollama HTTP API."
+                },
+                "punni.ollama.chatModel": {
+                    "type": "string",
+                    "default": "llama3.1:8b-instruct-q4_K_M",
+                    "description": "Ollama model tag used for chat."
+                },
+                "punni.ollama.embeddingModel": {
+                    "type": "string",
+                    "default": "nomic-embed-text",
+                    "description": "Ollama model tag used for embeddings."
+                },
+                "punni.ollama.requestTimeoutMs": {
+                    "type": "number",
+                    "default": 120000,
+                    "description": "Request timeout for Ollama calls (ms)."
+                },
+                "punni.ollama.keepAliveSec": {
+                    "type": "number",
+                    "default": 600,
+                    "description": "keep_alive seconds passed to Ollama to keep the model warm."
+                },
+                "punni.qdrant.url": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Qdrant base URL. Leave empty to use the in-memory fallback retriever."
+                },
+                "punni.qdrant.apiKey": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional Qdrant API key. Prefer VS Code SecretStorage for real deployments."
+                },
+                "punni.qdrant.collectionPrefix": {
+                    "type": "string",
+                    "default": "punni",
+                    "description": "Prefix for per-workspace Qdrant collection names."
+                },
+                "punni.qdrant.distance": {
+                    "type": "string",
+                    "enum": [
+                        "Cosine",
+                        "Euclid",
+                        "Dot"
+                    ],
+                    "default": "Cosine",
+                    "description": "Distance metric for the Qdrant collection."
+                },
+                "punni.rag.chunkSize": {
+                    "type": "number",
+                    "default": 1500,
+                    "description": "Maximum chunk size in characters."
+                },
+                "punni.rag.chunkOverlap": {
+                    "type": "number",
+                    "default": 150,
+                    "description": "Chunk overlap in characters for sliding-window chunking."
+                },
+                "punni.rag.topK": {
+                    "type": "number",
+                    "default": 12,
+                    "description": "Initial top-K retrieved before MMR re-ranking."
+                },
+                "punni.rag.topN": {
+                    "type": "number",
+                    "default": 6,
+                    "description": "Final number of chunks after MMR re-ranking."
+                },
+                "punni.rag.mmrLambda": {
+                    "type": "number",
+                    "default": 0.5,
+                    "description": "MMR lambda (0 = max diversity, 1 = max relevance)."
+                },
+                "punni.rag.maxContextTokens": {
+                    "type": "number",
+                    "default": 8000,
+                    "description": "Approximate token budget for injected context."
+                },
+                "punni.rag.fallback.maxChunks": {
+                    "type": "number",
+                    "default": 20000,
+                    "description": "Maximum chunks kept in the in-memory fallback retriever before LRU eviction."
+                },
+                "punni.indexer.debounceMs": {
+                    "type": "number",
+                    "default": 500,
+                    "description": "File-change debounce window (ms)."
+                },
+                "punni.indexer.maxConcurrency": {
+                    "type": "number",
+                    "default": 4,
+                    "description": "Maximum concurrent file-indexing jobs."
+                },
+                "punni.indexer.extraIgnore": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "description": "Additional ignore patterns on top of .gitignore and .punniignore."
+                },
+                "punni.agent.maxIterations": {
+                    "type": "number",
+                    "default": 25,
+                    "description": "Maximum tool-call iterations per Agent-mode turn."
+                },
+                "punni.agent.defaultPermission": {
+                    "type": "string",
+                    "enum": [
+                        "ask",
+                        "allow",
+                        "deny"
+                    ],
+                    "default": "ask",
+                    "description": "Default permission decision for new tool invocations in Agent mode."
+                },
+                "punni.loopAgent.maxIterations": {
+                    "type": "number",
+                    "default": 200,
+                    "description": "Global iteration cap across all tasks in a single Loop Agent run."
+                },
+                "punni.loopAgent.maxIterationsPerTask": {
+                    "type": "number",
+                    "default": 30,
+                    "description": "Maximum iterations per individual task."
+                },
+                "punni.loopAgent.allowedCommands": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [
+                        "npm",
+                        "pnpm",
+                        "yarn",
+                        "node",
+                        "tsc",
+                        "eslint",
+                        "prettier",
+                        "pytest",
+                        "python",
+                        "git status",
+                        "git diff",
+                        "git log"
+                    ],
+                    "description": "Allowlist of command prefixes Loop Agent may run while armed."
+                },
+                "punni.loopAgent.deniedCommands": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [
+                        "rm -rf /",
+                        "sudo",
+                        "git push",
+                        "git reset --hard",
+                        "git clean -fd"
+                    ],
+                    "description": "Hard denylist substrings; never bypass, even when armed."
+                },
+                "punni.loopAgent.continueOnFailure": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "If true, mark a failing task with [!] and continue instead of pausing."
+                },
+                "punni.loopAgent.writeProgressLog": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Write a <task-file>.progress.md sibling log with per-task summaries."
+                },
+                "punni.vlm.model": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Ollama model tag for Vision-Language Model (VLM) analysis of images and PDFs. Leave empty to use the chat model (it must support vision)."
+                },
+                "punni.vlm.maxImages": {
+                    "type": "number",
+                    "default": 5,
+                    "description": "Maximum number of images that can be attached per chat message."
+                },
+                "punni.vlm.pdfMaxPages": {
+                    "type": "number",
+                    "default": 10,
+                    "description": "Maximum number of PDF pages to extract text from per attachment."
+                },
+                "punni.ui.streaming": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Stream tokens to the chat UI as they arrive."
+                },
+                "punni.logLevel": {
+                    "type": "string",
+                    "enum": [
+                        "error",
+                        "warn",
+                        "info",
+                        "debug"
+                    ],
+                    "default": "info",
+                    "description": "Verbosity of Punni output channels."
+                },
+                "punni.telemetry.enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Reserved. No telemetry is sent in Phase 1 regardless of this setting."
+                }
+            }
         }
-      }
+    },
+    "scripts": {
+        "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --external:fsevents --platform=node --format=cjs --target=node20",
+        "watch": "npm run build -- --watch",
+        "typecheck": "tsc --noEmit",
+        "lint": "eslint src --ext .ts,.tsx",
+        "test": "vitest run",
+        "test:integration": "vitest run --config vitest.integration.config.ts",
+        "package": "vsce package"
+    },
+    "devDependencies": {
+        "@types/node": "^20.11.0",
+        "@types/vscode": "^1.116.0",
+        "@typescript-eslint/eslint-plugin": "^7.0.0",
+        "@typescript-eslint/parser": "^7.0.0",
+        "@vscode/test-electron": "^2.3.9",
+        "esbuild": "^0.20.0",
+        "eslint": "^8.57.0",
+        "prettier": "^3.2.0",
+        "typescript": "^5.4.0",
+        "vitest": "^1.4.0"
+    },
+    "dependencies": {
+        "@qdrant/js-client-rest": "^1.9.0",
+        "chokidar": "^3.6.0",
+        "gray-matter": "^4.0.3",
+        "markdown-it": "^14.1.0",
+        "markdown-it-task-lists": "^2.1.1",
+        "web-tree-sitter": "^0.22.2"
     }
-  },
-  "scripts": {
-    "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --platform=node --format=cjs --target=node20",
-    "watch": "npm run build -- --watch",
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint src --ext .ts,.tsx",
-    "test": "vitest run",
-    "test:integration": "vitest run --config vitest.integration.config.ts",
-    "package": "vsce package"
-  },
-  "devDependencies": {
-    "@types/node": "^20.11.0",
-    "@types/vscode": "^1.85.0",
-    "@typescript-eslint/eslint-plugin": "^7.0.0",
-    "@typescript-eslint/parser": "^7.0.0",
-    "@vscode/test-electron": "^2.3.9",
-    "esbuild": "^0.20.0",
-    "eslint": "^8.57.0",
-    "prettier": "^3.2.0",
-    "typescript": "^5.4.0",
-    "vitest": "^1.4.0"
-  },
-  "dependencies": {
-    "@qdrant/js-client-rest": "^1.9.0",
-    "chokidar": "^3.6.0",
-    "gray-matter": "^4.0.3",
-    "markdown-it": "^14.1.0",
-    "markdown-it-task-lists": "^2.1.1",
-    "web-tree-sitter": "^0.22.2"
-  }
 }

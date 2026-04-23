@@ -1,50 +1,69 @@
 import * as vscode from 'vscode';
-import * as path   from 'node:path';
-import { initChannels, type Channels }    from './logging/channels.js';
-import { getSettings }                    from './config/Settings.js';
-import { OllamaProvider }                 from './providers/ollama/OllamaProvider.js';
-import { InMemoryStore }                  from './stores/memory/InMemoryStore.js';
-import { QdrantStore, DimMismatchError }  from './stores/qdrant/QdrantStore.js';
-import { Embedder }                       from './rag/Embedder.js';
-import { Retriever }                      from './rag/Retriever.js';
-import { Indexer, type IndexerStatus }    from './rag/Indexer.js';
-import { ModeRouter }                     from './modes/ModeRouter.js';
-import { IgnoreFilter }                   from './util/ignore.js';
-import { workspaceHash }                  from './util/hash.js';
-import { planToMarkdown }                 from './modes/plan.js';
-import type { WebviewMessage, PunniMode, Plan, AttachmentMeta } from './ui/rpc.js';
-import type { VectorStore }               from './stores/VectorStore.js';
-import { SessionManager }                 from './ui/SessionManager.js';
-import { SidebarProvider }               from './ui/SidebarProvider.js';
-import type { SidebarInMessage }         from './ui/SidebarProvider.js';
-import type { StoredAttachment }         from './multimodal/AttachmentResolver.js';
+import * as path from 'node:path';
+import * as cp from 'node:child_process';
+import { initChannels, type Channels } from './logging/channels.js';
+import { getSettings } from './config/Settings.js';
+import { OllamaProvider } from './providers/ollama/OllamaProvider.js';
+import { InMemoryStore } from './stores/memory/InMemoryStore.js';
+import { QdrantStore, DimMismatchError } from './stores/qdrant/QdrantStore.js';
+import { Embedder } from './rag/Embedder.js';
+import { Retriever } from './rag/Retriever.js';
+import { Indexer, type IndexerStatus } from './rag/Indexer.js';
+import { ModeRouter } from './modes/ModeRouter.js';
+import { IgnoreFilter } from './util/ignore.js';
+import { workspaceHash } from './util/hash.js';
+import { runAskMode } from './modes/ask.js';
+import { runAgentMode } from './modes/agent.js';
+import { planToMarkdown, runPlanMode } from './modes/plan.js';
+import { Sandbox } from './agent/Sandbox.js';
+import { PermissionManager, type PermissionDecision } from './agent/PermissionManager.js';
+import { ToolRuntime } from './tools/ToolRuntime.js';
+import type {
+    WebviewMessage,
+    PunniMode,
+    Plan,
+    AttachmentMeta,
+    ExtensionMessage,
+    Citation,
+} from './ui/rpc.js';
+import type { VectorStore } from './stores/VectorStore.js';
+import { SessionManager } from './ui/SessionManager.js';
+import { SidebarProvider } from './ui/SidebarProvider.js';
+import type { SidebarInMessage } from './ui/SidebarProvider.js';
+import type { StoredAttachment } from './multimodal/AttachmentResolver.js';
 import { classifyExtension, mimeFromExt } from './multimodal/AttachmentResolver.js';
 
 // ── Module-level state ────────────────────────────────────────────────────────
 
-let ch:                  Channels;
-let provider:            OllamaProvider;
-let router:              ModeRouter;
-let store:               VectorStore;
-let retrieverRef:        Retriever;
-let indexer:             Indexer | undefined;
-let statusBar:           vscode.StatusBarItem;
-let indexStatusBar:      vscode.StatusBarItem;
-let currentDot:          string = '○';
+let ch: Channels;
+let provider: OllamaProvider;
+let router: ModeRouter;
+let store: VectorStore;
+let retrieverRef: Retriever;
+let indexer: Indexer | undefined;
+let statusBar: vscode.StatusBarItem;
+let indexStatusBar: vscode.StatusBarItem;
+let currentDot: string = '○';
 let activeWorkspaceRoot: string | undefined;
-let sessionManager:      SessionManager;
-let sidebarProvider:     SidebarProvider;
-let ctx:                 vscode.ExtensionContext;
-let assistantBuffer      = '';
+let sessionManager: SessionManager;
+let sidebarProvider: SidebarProvider;
+let ctx: vscode.ExtensionContext;
+let assistantBuffer = '';
+
+const OLLAMA_INSTALL_PROMPT_KEY = 'punni.onboarding.ollama.installPrompted.v1';
+const OLLAMA_NOMIC_EMBED_READY_KEY = 'punni.onboarding.ollama.nomicEmbedReady.v1';
+const REQUIRED_EMBED_MODEL = 'nomic-embed-text';
+const PUNNI_CHAT_PARTICIPANT_ID = 'blackpigeon.punni.chat';
+const CHAT_VIEW_OPEN_COMMAND_CANDIDATES = ['workbench.action.chat.open', 'chat.open'];
 
 // Attachments waiting to be consumed by the next sendMessage.
 // Keyed by UUID; cleared when the message is dispatched.
 const pendingAttachments = new Map<string, StoredAttachment>();
 
 const MODE_LABELS: Record<PunniMode, string> = {
-    ask:       'Ask',
-    agent:     'Agent',
-    plan:      'Plan',
+    ask: 'Ask',
+    agent: 'Agent',
+    plan: 'Plan',
     loopAgent: 'Loop',
 };
 
@@ -52,36 +71,36 @@ const MODE_LABELS: Record<PunniMode, string> = {
 
 export function activate(context: vscode.ExtensionContext): void {
     ctx = context;
-    ch  = initChannels(context.subscriptions);
+    ch = initChannels(context.subscriptions);
     ch.punni.info('Punni activating…');
 
     const settings = getSettings();
 
     // LLM provider.
     provider = new OllamaProvider({
-        url:              settings.ollama.url,
+        url: settings.ollama.url,
         requestTimeoutMs: settings.ollama.requestTimeoutMs,
-        keepAliveSec:     settings.ollama.keepAliveSec,
+        keepAliveSec: settings.ollama.keepAliveSec,
     });
 
     const embedder = new Embedder(provider, settings.ollama.embeddingModel);
 
     // Vector store — Qdrant if configured, in-memory fallback otherwise.
-    const workspaceRoot   = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    activeWorkspaceRoot   = workspaceRoot;
-    const useQdrant     = settings.qdrant.url.length > 0 && workspaceRoot !== undefined;
+    const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    activeWorkspaceRoot = workspaceRoot;
+    const useQdrant = settings.qdrant.url.length > 0 && workspaceRoot !== undefined;
 
     if (useQdrant) {
         store = new QdrantStore({
-            url:              settings.qdrant.url,
-            apiKey:           settings.qdrant.apiKey || undefined,
+            url: settings.qdrant.url,
+            apiKey: settings.qdrant.apiKey || undefined,
             collectionPrefix: settings.qdrant.collectionPrefix,
         });
         ch.punni.info(`Using Qdrant at ${settings.qdrant.url}.`);
     } else {
         store = new InMemoryStore({
-            maxChunks:      settings.rag.fallback.maxChunks,
-            weights:        { cosine: 0.7, bm25: 0.3, rg: 0.0 },
+            maxChunks: settings.rag.fallback.maxChunks,
+            weights: { cosine: 0.7, bm25: 0.3, rg: 0.0 },
             persistenceDir: context.globalStorageUri
                 ? vscode.Uri.joinPath(context.globalStorageUri, 'fallback').fsPath
                 : undefined,
@@ -95,13 +114,13 @@ export function activate(context: vscode.ExtensionContext): void {
     const retriever = retrieverRef;
 
     // Status bars.
-    statusBar         = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+    statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
     statusBar.command = 'punni.openChat';
     context.subscriptions.push(statusBar);
     setStatusBar('ask', '○');
     statusBar.show();
 
-    indexStatusBar         = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+    indexStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
     indexStatusBar.command = 'punni.showIndexStats';
     context.subscriptions.push(indexStatusBar);
 
@@ -109,26 +128,39 @@ export function activate(context: vscode.ExtensionContext): void {
     sessionManager = new SessionManager(context.workspaceState);
 
     // Sidebar panel.
-    sidebarProvider = new SidebarProvider(msg => void handleSidebarMessage(msg));
+    sidebarProvider = new SidebarProvider((msg) => void handleSidebarMessage(msg));
     context.subscriptions.push(
-        vscode.window.registerWebviewViewProvider(SidebarProvider.viewId, sidebarProvider),
+        vscode.window.registerWebviewViewProvider(SidebarProvider.viewId, sidebarProvider)
     );
+
+    const chatParticipant = vscode.chat.createChatParticipant(
+        PUNNI_CHAT_PARTICIPANT_ID,
+        (request, chatContext, stream, token) =>
+            handleChatParticipantRequest(context, request, chatContext, stream, token)
+    );
+    chatParticipant.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.png');
+    context.subscriptions.push(chatParticipant);
 
     // Health probe.
     void probeHealth();
+    void ensureOllamaInstalledOnStartup(context);
+    void ensureNomicEmbedModelOnStartup(context, settings);
+    void reportInstalledOllamaModelsOnStartup();
 
     // Mode router (postMessage wired up per-panel in openChat).
     router = new ModeRouter({
         provider,
         retriever,
-        channels:            ch,
+        channels: ch,
         settings,
-        workspaceState:      context.workspaceState,
+        workspaceState: context.workspaceState,
         workspaceRoot,
-        globalStoragePath:   context.globalStorageUri?.fsPath,
-        postMessage:         () => { /* overridden when panel opens */ },
-        onLoopAgentStateChange: armed => updateLoopAgentBadge(armed),
-        onModeChange:        mode => setStatusBar(mode, currentDot),
+        globalStoragePath: context.globalStorageUri?.fsPath,
+        postMessage: () => {
+            /* overridden when panel opens */
+        },
+        onLoopAgentStateChange: (armed) => updateLoopAgentBadge(armed),
+        onModeChange: (mode) => setStatusBar(mode, currentDot),
     });
 
     // Indexer — only when a workspace is open.
@@ -145,21 +177,21 @@ export function activate(context: vscode.ExtensionContext): void {
         indexer = new Indexer({
             store,
             embedder,
-            channels:  ch,
+            channels: ch,
             workspaceRoot,
             collectionOpts: {
-                name:       collectionName,
-                dimensions: 0,          // resolved lazily via probe in startIndexer()
-                distance:   settings.qdrant.distance,
+                name: collectionName,
+                dimensions: 0, // resolved lazily via probe in startIndexer()
+                distance: settings.qdrant.distance,
             },
             ignoreFilter,
             chunkOpts: {
                 chunkSize: settings.rag.chunkSize,
-                overlap:   settings.rag.chunkOverlap,
+                overlap: settings.rag.chunkOverlap,
             },
-            debounceMs:      settings.indexer.debounceMs,
-            maxConcurrency:  settings.indexer.maxConcurrency,
-            onProgress: status => updateIndexStatusBar(status),
+            debounceMs: settings.indexer.debounceMs,
+            maxConcurrency: settings.indexer.maxConcurrency,
+            onProgress: (status) => updateIndexStatusBar(status),
         });
 
         void startIndexer(context);
@@ -167,19 +199,27 @@ export function activate(context: vscode.ExtensionContext): void {
 
     // Commands.
     const cmds: Array<[string, () => unknown]> = [
-        ['punni.openChat',        () => openChat(context)],
-        ['punni.setMode.ask',     () => router.setMode('ask')],
-        ['punni.setMode.agent',   () => router.setMode('agent')],
-        ['punni.setMode.plan',    () => router.setMode('plan')],
+        ['punni.openChat', () => void openBuiltinChatView()],
+        ['punni.openLegacyChat', () => openLegacyChat(context)],
+        ['punni.setMode.ask', () => router.setMode('ask')],
+        ['punni.setMode.agent', () => router.setMode('agent')],
+        ['punni.setMode.plan', () => router.setMode('plan')],
         ['punni.loopAgent.start', () => void startLoopAgent(context)],
-        ['punni.loopAgent.stop',  () => router.stopLoopAgent()],
-        ['punni.rebuildIndex',    () => void rebuildIndex()],
-        ['punni.showIndexStats',  () => showIndexStats()],
-        ['punni.openSettings',    () => {
-            void vscode.commands.executeCommand('punni.sidebar.focus');
-            setTimeout(() => sidebarProvider?.post({ type: 'switchTab', tab: 'settings' }), 250);
-        }],
-        ['punni.newSession',      () => newSession()],
+        ['punni.loopAgent.stop', () => router.stopLoopAgent()],
+        ['punni.rebuildIndex', () => void rebuildIndex()],
+        ['punni.showIndexStats', () => showIndexStats()],
+        ['punni.showOllamaModels', () => void showOllamaModelsCommand()],
+        [
+            'punni.openSettings',
+            () => {
+                void vscode.commands.executeCommand('punni.sidebar.focus');
+                setTimeout(
+                    () => sidebarProvider?.post({ type: 'switchTab', tab: 'settings' }),
+                    250
+                );
+            },
+        ],
+        ['punni.newSession', () => newSession()],
     ];
 
     for (const [id, handler] of cmds) {
@@ -208,7 +248,7 @@ async function startIndexer(_context: vscode.ExtensionContext): Promise<void> {
             const choice = await vscode.window.showWarningMessage(
                 `Punni: ${e.message}`,
                 'Rebuild Index',
-                'Dismiss',
+                'Dismiss'
             );
             if (choice === 'Rebuild Index') {
                 await rebuildIndex();
@@ -222,9 +262,7 @@ async function startIndexer(_context: vscode.ExtensionContext): Promise<void> {
 
 async function rebuildIndex(): Promise<void> {
     if (!indexer) {
-        void vscode.window.showInformationMessage(
-            'Punni: No workspace open — nothing to rebuild.',
-        );
+        void vscode.window.showInformationMessage('Punni: No workspace open — nothing to rebuild.');
         return;
     }
     try {
@@ -239,23 +277,22 @@ async function rebuildIndex(): Promise<void> {
 // ── Status bar ────────────────────────────────────────────────────────────────
 
 function setStatusBar(mode: PunniMode, dot: string): void {
-    statusBar.text    = `Punni: ${MODE_LABELS[mode]} ${dot}`;
+    statusBar.text = `Punni: ${MODE_LABELS[mode]} ${dot}`;
     statusBar.tooltip = `Punni — ${MODE_LABELS[mode]} mode  (${
-        dot === '●' ? 'Ollama reachable' :
-        dot === '○' ? 'checking Ollama…' : 'Ollama unreachable'
+        dot === '●' ? 'Ollama reachable' : dot === '○' ? 'checking Ollama…' : 'Ollama unreachable'
     })`;
 }
 
 function updateIndexStatusBar(status: IndexerStatus): void {
     switch (status.state) {
         case 'indexing':
-            indexStatusBar.text    = `$(sync~spin) Indexing (${status.done} / ${status.total})`;
+            indexStatusBar.text = `$(sync~spin) Indexing (${status.done} / ${status.total})`;
             indexStatusBar.tooltip = 'Punni is indexing your workspace…';
             indexStatusBar.show();
             break;
         case 'idle':
             if (status.chunks > 0) {
-                indexStatusBar.text    = `$(database) Indexed ${status.chunks} chunks`;
+                indexStatusBar.text = `$(database) Indexed ${status.chunks} chunks`;
                 indexStatusBar.tooltip = 'Punni index ready. Click for stats.';
                 indexStatusBar.show();
             } else {
@@ -263,30 +300,30 @@ function updateIndexStatusBar(status: IndexerStatus): void {
             }
             break;
         case 'paused':
-            indexStatusBar.text    = `$(warning) Indexer Paused`;
+            indexStatusBar.text = `$(warning) Indexer Paused`;
             indexStatusBar.tooltip = `Punni indexer paused: ${status.reason}`;
             indexStatusBar.show();
             break;
         case 'error':
-            indexStatusBar.text    = `$(error) Index Error`;
+            indexStatusBar.text = `$(error) Index Error`;
             indexStatusBar.tooltip = `Punni indexer error: ${status.message}`;
             indexStatusBar.show();
             break;
     }
     // Mirror to sidebar Stats tab.
     sidebarProvider?.post({
-        type:    'indexStatsUpdated',
+        type: 'indexStatsUpdated',
         storeId: store?.id ?? 'unknown',
-        chunks:  status.state === 'idle' ? status.chunks : (indexer?.totalChunks ?? 0),
-        files:   indexer?.getManifestSummary()?.length ?? 0,
-        state:   status.state,
+        chunks: status.state === 'idle' ? status.chunks : (indexer?.totalChunks ?? 0),
+        files: indexer?.getManifestSummary()?.length ?? 0,
+        state: status.state,
     });
 }
 
 async function probeHealth(): Promise<void> {
     const status = await provider.healthCheck();
-    const dot    = status.ok ? '●' : '⊘';
-    currentDot   = dot;
+    const dot = status.ok ? '●' : '⊘';
+    currentDot = dot;
     setStatusBar(router?.mode ?? 'ask', dot);
     if (status.ok) {
         ch.punni.info(`Ollama healthy (${status.latencyMs ?? '?'} ms)`);
@@ -296,10 +333,245 @@ async function probeHealth(): Promise<void> {
     if (chatPanel) {
         void chatPanel.webview.postMessage({
             type: 'ollamaStatus',
-            ok:        status.ok,
-            message:   status.message,
+            ok: status.ok,
+            message: status.message,
             latencyMs: status.latencyMs,
         });
+    }
+}
+
+async function ensureOllamaInstalledOnStartup(context: vscode.ExtensionContext): Promise<void> {
+    // Show install guidance only once unless the user chooses to revisit settings.
+    const alreadyPrompted = context.globalState.get<boolean>(OLLAMA_INSTALL_PROMPT_KEY, false);
+    if (alreadyPrompted) return;
+
+    // If Ollama API is already reachable, treat setup as complete.
+    const health = await provider.healthCheck();
+    if (health.ok) {
+        await context.globalState.update(OLLAMA_INSTALL_PROMPT_KEY, true);
+        return;
+    }
+
+    const hasBinary = await hasOllamaBinary();
+    if (hasBinary) {
+        ch.punni.info('Ollama binary found on PATH, but API is currently unreachable.');
+        return;
+    }
+
+    const choice = await vscode.window.showWarningMessage(
+        'Punni requires Ollama, but it is not installed on this machine. Install Ollama to use chat and indexing features.',
+        'Install Ollama',
+        'Later',
+        "Don't ask again"
+    );
+
+    if (choice === 'Install Ollama') {
+        const url = getOllamaInstallUrl(process.platform);
+        await vscode.env.openExternal(vscode.Uri.parse(url));
+        await context.globalState.update(OLLAMA_INSTALL_PROMPT_KEY, true);
+        return;
+    }
+
+    if (choice === "Don't ask again") {
+        await context.globalState.update(OLLAMA_INSTALL_PROMPT_KEY, true);
+    }
+}
+
+async function ensureNomicEmbedModelOnStartup(
+    context: vscode.ExtensionContext,
+    settings: ReturnType<typeof getSettings>
+): Promise<void> {
+    const alreadyReady = context.globalState.get<boolean>(OLLAMA_NOMIC_EMBED_READY_KEY, false);
+    if (alreadyReady) return;
+
+    const health = await provider.healthCheck();
+    if (!health.ok) return;
+
+    try {
+        const embedModels = await provider.listEmbeddingModels();
+        if (embedModels.some((m) => isSameModelTag(m.id, REQUIRED_EMBED_MODEL))) {
+            await context.globalState.update(OLLAMA_NOMIC_EMBED_READY_KEY, true);
+            return;
+        }
+    } catch (err) {
+        ch.punni.warn(`Unable to list Ollama embedding models: ${String(err)}`);
+        return;
+    }
+
+    ch.punni.info(
+        `Embedding model "${REQUIRED_EMBED_MODEL}" not found. Pulling from Ollama registry...`
+    );
+
+    const pull = await pullOllamaModel({
+        ollamaUrl: settings.ollama.url,
+        model: REQUIRED_EMBED_MODEL,
+        timeoutMs: Math.max(settings.ollama.requestTimeoutMs, 15 * 60_000),
+    });
+
+    if (!pull.ok) {
+        ch.punni.warn(`Failed to pull "${REQUIRED_EMBED_MODEL}": ${pull.message}`);
+        return;
+    }
+
+    await context.globalState.update(OLLAMA_NOMIC_EMBED_READY_KEY, true);
+    ch.punni.info(`Pulled "${REQUIRED_EMBED_MODEL}" successfully.`);
+}
+
+function getOllamaInstallUrl(platform: NodeJS.Platform): string {
+    switch (platform) {
+        case 'darwin':
+            return 'https://ollama.com/download/mac';
+        case 'win32':
+            return 'https://ollama.com/download/windows';
+        case 'linux':
+            return 'https://ollama.com/download/linux';
+        default:
+            return 'https://ollama.com/download';
+    }
+}
+
+async function hasOllamaBinary(): Promise<boolean> {
+    const command = process.platform === 'win32' ? 'where' : 'which';
+    const args = process.platform === 'win32' ? ['ollama.exe'] : ['ollama'];
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const done = (result: boolean) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+        };
+
+        const child = cp.spawn(command, args, { stdio: 'ignore' });
+        const timer = setTimeout(() => {
+            child.kill();
+            done(false);
+        }, 3000);
+
+        child.on('error', () => {
+            clearTimeout(timer);
+            done(false);
+        });
+
+        child.on('close', (code) => {
+            clearTimeout(timer);
+            done(code === 0);
+        });
+    });
+}
+
+function isSameModelTag(foundModel: string, targetModel: string): boolean {
+    const found = foundModel.trim().toLowerCase();
+    const target = targetModel.trim().toLowerCase();
+    return found === target || found.startsWith(`${target}:`);
+}
+
+async function pullOllamaModel(params: {
+    ollamaUrl: string;
+    model: string;
+    timeoutMs: number;
+}): Promise<{ ok: boolean; message: string }> {
+    const { ollamaUrl, model, timeoutMs } = params;
+    const base = ollamaUrl.replace(/\/$/, '');
+    const url = `${base}/api/pull`;
+
+    try {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, stream: false }),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+
+        if (!response.ok) {
+            const text = await response.text();
+            return {
+                ok: false,
+                message: `HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ''}`,
+            };
+        }
+
+        let body: { error?: string } = {};
+        try {
+            body = (await response.json()) as { error?: string };
+        } catch {
+            // Ollama may return non-JSON in some edge builds; treat HTTP 200 as success.
+        }
+
+        if (body.error) {
+            return { ok: false, message: body.error };
+        }
+
+        return { ok: true, message: 'ok' };
+    } catch (err) {
+        return { ok: false, message: String(err) };
+    }
+}
+
+interface OllamaModelSnapshot {
+    chat: string[];
+    embedding: string[];
+}
+
+async function listInstalledOllamaModels(): Promise<OllamaModelSnapshot> {
+    const [chatModels, embeddingModels] = await Promise.all([
+        provider.listChatModels(),
+        provider.listEmbeddingModels(),
+    ]);
+
+    return {
+        chat: chatModels.map((m) => m.id).sort((a, b) => a.localeCompare(b)),
+        embedding: embeddingModels.map((m) => m.id).sort((a, b) => a.localeCompare(b)),
+    };
+}
+
+async function reportInstalledOllamaModelsOnStartup(): Promise<void> {
+    const health = await provider.healthCheck();
+    if (!health.ok) return;
+
+    try {
+        const models = await listInstalledOllamaModels();
+        ch.punni.info(
+            `Ollama models detected: ${models.chat.length} chat, ${models.embedding.length} embedding.`
+        );
+    } catch (err) {
+        ch.punni.warn(`Unable to inspect Ollama model list on startup: ${String(err)}`);
+    }
+}
+
+async function showOllamaModelsCommand(): Promise<void> {
+    const health = await provider.healthCheck();
+    if (!health.ok) {
+        void vscode.window.showWarningMessage(
+            `Punni: Ollama is unreachable (${health.message ?? 'unknown error'}).`
+        );
+        return;
+    }
+
+    try {
+        const models = await listInstalledOllamaModels();
+
+        ch.punni.info('Installed Ollama chat models:');
+        if (models.chat.length === 0) {
+            ch.punni.info('  (none)');
+        } else {
+            for (const model of models.chat) ch.punni.info(`  - ${model}`);
+        }
+
+        ch.punni.info('Installed Ollama embedding models:');
+        if (models.embedding.length === 0) {
+            ch.punni.info('  (none)');
+        } else {
+            for (const model of models.embedding) ch.punni.info(`  - ${model}`);
+        }
+
+        ch.punni.show(true);
+
+        void vscode.window.showInformationMessage(
+            `Punni: found ${models.chat.length} chat and ${models.embedding.length} embedding models in Ollama.`
+        );
+    } catch (err) {
+        void vscode.window.showErrorMessage(`Punni: failed to list Ollama models — ${String(err)}`);
     }
 }
 
@@ -307,8 +579,8 @@ async function probeHealth(): Promise<void> {
 
 function broadcastSessionsUpdate(): void {
     sidebarProvider?.post({
-        type:            'sessionsUpdated',
-        sessions:        sessionManager.all,
+        type: 'sessionsUpdated',
+        sessions: sessionManager.all,
         activeSessionId: sessionManager.activeId ?? '',
     });
 }
@@ -318,7 +590,7 @@ function newSession(): void {
     assistantBuffer = '';
     broadcastSessionsUpdate();
     if (!chatPanel) {
-        openChat(ctx);
+        openLegacyChat(ctx);
     } else {
         void chatPanel.webview.postMessage({ type: 'loadSession', session });
         router?.setMode(session.mode);
@@ -331,7 +603,7 @@ function switchToSession(sessionId: string): void {
     assistantBuffer = '';
     broadcastSessionsUpdate();
     if (!chatPanel) {
-        openChat(ctx);
+        openLegacyChat(ctx);
     } else {
         void chatPanel.webview.postMessage({ type: 'loadSession', session });
         router?.setMode(session.mode);
@@ -342,21 +614,24 @@ async function handleSidebarMessage(msg: SidebarInMessage): Promise<void> {
     switch (msg.type) {
         case 'sidebarReady': {
             const s = getSettings();
+            const modelLists = await safeListOllamaModelNames(s.ollama.url, 5000);
             sidebarProvider.post({
-                type:         'settingsLoaded',
-                ollamaUrl:    s.ollama.url,
-                chatModel:    s.ollama.chatModel,
-                embedModel:   s.ollama.embeddingModel,
-                qdrantUrl:    s.qdrant.url,
+                type: 'settingsLoaded',
+                ollamaUrl: s.ollama.url,
+                chatModel: s.ollama.chatModel,
+                embedModel: s.ollama.embeddingModel,
+                qdrantUrl: s.qdrant.url,
                 qdrantApiKey: s.qdrant.apiKey,
+                chatModels: modelLists.chat,
+                embedModels: modelLists.embedding,
             });
             broadcastSessionsUpdate();
             sidebarProvider.post({
-                type:    'indexStatsUpdated',
+                type: 'indexStatsUpdated',
                 storeId: store?.id ?? 'unknown',
-                chunks:  indexer?.totalChunks ?? 0,
-                files:   indexer?.getManifestSummary()?.length ?? 0,
-                state:   'idle',
+                chunks: indexer?.totalChunks ?? 0,
+                files: indexer?.getManifestSummary()?.length ?? 0,
+                state: 'idle',
             });
             break;
         }
@@ -375,7 +650,7 @@ async function handleSidebarMessage(msg: SidebarInMessage): Promise<void> {
                 void chatPanel.webview.postMessage({ type: 'loadSession', session: active });
                 router?.setMode(active.mode);
             } else if (!chatPanel) {
-                openChat(ctx);
+                openLegacyChat(ctx);
             }
             break;
         }
@@ -384,39 +659,95 @@ async function handleSidebarMessage(msg: SidebarInMessage): Promise<void> {
             broadcastSessionsUpdate();
             break;
         case 'sidebarTestOllama': {
-            const tp = new OllamaProvider({ url: msg.url, requestTimeoutMs: 5000, keepAliveSec: 0 });
+            const tp = new OllamaProvider({
+                url: msg.url,
+                requestTimeoutMs: 5000,
+                keepAliveSec: 0,
+            });
             const st = await tp.healthCheck();
             sidebarProvider.post({
-                type:    'sidebarTestResult',
-                target:  'ollama',
-                ok:      st.ok,
+                type: 'sidebarTestResult',
+                target: 'ollama',
+                ok: st.ok,
                 message: st.ok
                     ? `Connected (${st.latencyMs ?? '?'} ms)`
                     : (st.message ?? 'Unreachable'),
+            });
+            if (st.ok) {
+                const modelLists = await safeListOllamaModelNames(msg.url, 5000);
+                sidebarProvider.post({
+                    type: 'ollamaModelsLoaded',
+                    chatModels: modelLists.chat,
+                    embedModels: modelLists.embedding,
+                });
+            }
+            break;
+        }
+        case 'sidebarRefreshOllamaModels': {
+            const modelLists = await safeListOllamaModelNames(msg.url, 5000);
+            sidebarProvider.post({
+                type: 'ollamaModelsLoaded',
+                chatModels: modelLists.chat,
+                embedModels: modelLists.embedding,
+            });
+            sidebarProvider.post({
+                type: 'sidebarTestResult',
+                target: 'ollama',
+                ok: modelLists.chat.length > 0 || modelLists.embedding.length > 0,
+                message: `Loaded ${modelLists.chat.length} chat and ${modelLists.embedding.length} embedding model(s).`,
             });
             break;
         }
         case 'sidebarTestQdrant': {
             if (!msg.url) {
-                sidebarProvider.post({ type: 'sidebarTestResult', target: 'qdrant', ok: false, message: 'No URL (using in-memory store)' });
+                sidebarProvider.post({
+                    type: 'sidebarTestResult',
+                    target: 'qdrant',
+                    ok: false,
+                    message: 'No URL (using in-memory store)',
+                });
                 break;
             }
             try {
-                const res = await fetch(`${msg.url}/healthz`, { signal: AbortSignal.timeout(5000) });
-                sidebarProvider.post({ type: 'sidebarTestResult', target: 'qdrant', ok: res.ok, message: res.ok ? 'Connected' : `HTTP ${res.status}` });
+                const res = await fetch(`${msg.url}/healthz`, {
+                    signal: AbortSignal.timeout(5000),
+                });
+                sidebarProvider.post({
+                    type: 'sidebarTestResult',
+                    target: 'qdrant',
+                    ok: res.ok,
+                    message: res.ok ? 'Connected' : `HTTP ${res.status}`,
+                });
             } catch (e) {
-                sidebarProvider.post({ type: 'sidebarTestResult', target: 'qdrant', ok: false, message: String(e) });
+                sidebarProvider.post({
+                    type: 'sidebarTestResult',
+                    target: 'qdrant',
+                    ok: false,
+                    message: String(e),
+                });
             }
             break;
         }
         case 'sidebarSettingsSave': {
             try {
                 const cfg = vscode.workspace.getConfiguration('punni');
-                await cfg.update('ollama.url',            msg.ollamaUrl,      vscode.ConfigurationTarget.Global);
-                await cfg.update('ollama.chatModel',      msg.chatModel,      vscode.ConfigurationTarget.Global);
-                await cfg.update('ollama.embeddingModel', msg.embeddingModel, vscode.ConfigurationTarget.Global);
-                await cfg.update('qdrant.url',            msg.qdrantUrl,      vscode.ConfigurationTarget.Global);
-                await cfg.update('qdrant.apiKey',         msg.qdrantApiKey,   vscode.ConfigurationTarget.Global);
+                await cfg.update('ollama.url', msg.ollamaUrl, vscode.ConfigurationTarget.Global);
+                await cfg.update(
+                    'ollama.chatModel',
+                    msg.chatModel,
+                    vscode.ConfigurationTarget.Global
+                );
+                await cfg.update(
+                    'ollama.embeddingModel',
+                    msg.embeddingModel,
+                    vscode.ConfigurationTarget.Global
+                );
+                await cfg.update('qdrant.url', msg.qdrantUrl, vscode.ConfigurationTarget.Global);
+                await cfg.update(
+                    'qdrant.apiKey',
+                    msg.qdrantApiKey,
+                    vscode.ConfigurationTarget.Global
+                );
                 sidebarProvider.post({ type: 'sidebarSaveResult', ok: true });
             } catch (e) {
                 sidebarProvider.post({ type: 'sidebarSaveResult', ok: false, message: String(e) });
@@ -428,23 +759,391 @@ async function handleSidebarMessage(msg: SidebarInMessage): Promise<void> {
 
 // ── Chat panel ────────────────────────────────────────────────────────────────
 
-let chatPanel:     vscode.WebviewPanel | undefined;
+let chatPanel: vscode.WebviewPanel | undefined;
 let settingsPanel: vscode.WebviewPanel | undefined;
 
-function openChat(context: vscode.ExtensionContext): void {
-    if (chatPanel) { chatPanel.reveal(); return; }
+function resolveChatMode(
+    command: string | undefined
+): Extract<PunniMode, 'ask' | 'agent' | 'plan'> {
+    switch (command) {
+        case 'agent':
+            return 'agent';
+        case 'plan':
+            return 'plan';
+        default:
+            return 'ask';
+    }
+}
+
+function toCitationLocation(citation: Citation): vscode.Location {
+    const startLine = Math.max(citation.startLine - 1, 0);
+    const endLine = Math.max(citation.endLine - 1, startLine);
+    return new vscode.Location(
+        vscode.Uri.file(citation.filePath),
+        new vscode.Range(startLine, 0, endLine, 0)
+    );
+}
+
+function renderPlanForChat(plan: Plan): string {
+    const lines: string[] = [`# ${plan.title}`, ''];
+
+    if (plan.context.trim()) {
+        lines.push('## Context', '', plan.context.trim(), '');
+    }
+
+    lines.push('## Steps', '');
+    for (const step of plan.steps) {
+        lines.push(`1. ${step.description}`);
+        if (step.files_touched.length > 0) {
+            lines.push(`Files: ${step.files_touched.join(', ')}`);
+        }
+        lines.push(`Verify: ${step.verification}`);
+        lines.push('');
+    }
+
+    if (plan.risks.length > 0) {
+        lines.push('## Risks', '');
+        for (const risk of plan.risks) lines.push(`- ${risk}`);
+        lines.push('');
+    }
+
+    if (plan.open_questions.length > 0) {
+        lines.push('## Open Questions', '');
+        for (const question of plan.open_questions) lines.push(`- ${question}`);
+        lines.push('');
+    }
+
+    return lines.join('\n').trim();
+}
+
+function emitCitationsToChat(stream: vscode.ChatResponseStream, citations?: Citation[]): void {
+    if (!citations || citations.length === 0) return;
+
+    stream.markdown('\n\nReferences:\n');
+    for (const citation of citations) {
+        stream.anchor(toCitationLocation(citation), citation.label);
+    }
+}
+
+function createChatStreamAdapter(
+    stream: vscode.ChatResponseStream,
+    mode: Extract<PunniMode, 'ask' | 'agent' | 'plan'>
+): { postMessage: (msg: ExtensionMessage) => void; completion: Promise<void> } {
+    let settled = false;
+    let resolveCompletion!: () => void;
+    let rejectCompletion!: (reason?: unknown) => void;
+
+    const completion = new Promise<void>((resolve, reject) => {
+        resolveCompletion = resolve;
+        rejectCompletion = reject;
+    });
+
+    const settle = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        fn();
+    };
+
+    return {
+        postMessage: (msg: ExtensionMessage) => {
+            switch (msg.type) {
+                case 'streamDelta':
+                    if (mode !== 'plan') {
+                        stream.markdown(msg.delta);
+                    }
+                    break;
+
+                case 'streamEnd':
+                    emitCitationsToChat(stream, msg.citations);
+                    settle(() => resolveCompletion());
+                    break;
+
+                case 'streamError':
+                    stream.markdown(`\n\nError: ${msg.error}`);
+                    settle(() => rejectCompletion(new Error(msg.error)));
+                    break;
+
+                case 'planReady':
+                    stream.markdown(renderPlanForChat(msg.plan));
+                    emitCitationsToChat(stream, msg.citations);
+                    settle(() => resolveCompletion());
+                    break;
+
+                case 'toolResult':
+                    stream.progress(`${msg.toolName}: ${msg.isError ? 'error' : 'ok'}`);
+                    break;
+
+                case 'agentPaused':
+                    stream.progress(
+                        `Agent paused at iteration ${msg.iteration}/${msg.maxIterations}.`
+                    );
+                    break;
+
+                case 'vlmStatus':
+                    stream.progress(msg.status);
+                    break;
+
+                case 'toolPermissionRequest':
+                    stream.progress(
+                        `Permission request for ${msg.toolName} cannot be shown in Chat View.`
+                    );
+                    break;
+
+                default:
+                    break;
+            }
+        },
+        completion,
+    };
+}
+
+function createAbortSignalFromCancellationToken(token: vscode.CancellationToken): AbortSignal {
+    const controller = new AbortController();
+    if (token.isCancellationRequested) {
+        controller.abort();
+        return controller.signal;
+    }
+
+    const subscription = token.onCancellationRequested(() => {
+        controller.abort();
+        subscription.dispose();
+    });
+
+    return controller.signal;
+}
+
+async function askChatViewToolPermission(
+    toolName: string,
+    args: Record<string, unknown>,
+    stream: vscode.ChatResponseStream
+): Promise<PermissionDecision> {
+    stream.progress(`Approval required for ${toolName}.`);
+
+    const argsSummary = JSON.stringify(args, null, 2);
+    const items: Array<vscode.QuickPickItem & { decision: PermissionDecision }> = [
+        {
+            label: 'Allow once',
+            description: 'Run this tool one time',
+            detail: argsSummary,
+            decision: 'allow-once',
+        },
+        {
+            label: 'Allow for session',
+            description: 'Remember until VS Code reloads',
+            detail: argsSummary,
+            decision: 'allow-session',
+        },
+        {
+            label: 'Always allow',
+            description: 'Persist approval for this tool in the workspace',
+            detail: argsSummary,
+            decision: 'always-allow',
+        },
+        {
+            label: 'Deny once',
+            description: 'Block this tool call now',
+            detail: argsSummary,
+            decision: 'deny',
+        },
+        {
+            label: 'Always deny',
+            description: 'Persist denial for this tool in the workspace',
+            detail: argsSummary,
+            decision: 'always-deny',
+        },
+    ];
+
+    const picked = await vscode.window.showQuickPick(items, {
+        title: `Punni agent approval: ${toolName}`,
+        placeHolder: 'Choose how Punni should handle this tool request',
+        ignoreFocusOut: true,
+        matchOnDescription: true,
+        matchOnDetail: true,
+    });
+
+    return picked?.decision ?? 'deny';
+}
+
+async function openBuiltinChatView(): Promise<void> {
+    const commands = await vscode.commands.getCommands(true);
+    const commandId = CHAT_VIEW_OPEN_COMMAND_CANDIDATES.find((candidate) =>
+        commands.includes(candidate)
+    );
+
+    if (!commandId) {
+        openLegacyChat(ctx);
+        void vscode.window.showWarningMessage(
+            'Punni: VS Code Chat View command was not found. Opened the legacy Punni chat instead.'
+        );
+        return;
+    }
+
+    try {
+        await vscode.commands.executeCommand(commandId, `@punni `);
+    } catch {
+        try {
+            await vscode.commands.executeCommand(commandId);
+        } catch (err) {
+            openLegacyChat(ctx);
+            void vscode.window.showWarningMessage(
+                `Punni: failed to open Chat View (${String(err)}). Opened the legacy Punni chat instead.`
+            );
+        }
+    }
+}
+
+async function handleChatParticipantRequest(
+    context: vscode.ExtensionContext,
+    request: vscode.ChatRequest,
+    _chatContext: vscode.ChatContext,
+    stream: vscode.ChatResponseStream,
+    token: vscode.CancellationToken
+): Promise<void> {
+    const mode = resolveChatMode(request.command);
+    const settings = getSettings();
+    const messageId = globalThis.crypto.randomUUID();
+    const adapter = createChatStreamAdapter(stream, mode);
+    const abortSignal = createAbortSignalFromCancellationToken(token);
+
+    sessionManager.appendMessage({ role: 'user', content: request.prompt, timestamp: Date.now() });
+    sessionManager.setMode(mode);
+    broadcastSessionsUpdate();
+
+    let assistantReply = '';
+    const postMessage = (msg: ExtensionMessage): void => {
+        if (msg.type === 'streamDelta' && mode !== 'plan') {
+            assistantReply += msg.delta;
+        }
+        if (msg.type === 'planReady') {
+            assistantReply = renderPlanForChat(msg.plan);
+        }
+        if (msg.type === 'streamEnd' && assistantReply) {
+            sessionManager.appendMessage({
+                role: 'assistant',
+                content: assistantReply,
+                timestamp: Date.now(),
+            });
+            broadcastSessionsUpdate();
+        }
+        if (msg.type === 'planReady' && assistantReply) {
+            sessionManager.appendMessage({
+                role: 'assistant',
+                content: assistantReply,
+                timestamp: Date.now(),
+            });
+            broadcastSessionsUpdate();
+        }
+        if (msg.type === 'streamError') {
+            assistantReply = '';
+        }
+
+        adapter.postMessage(msg);
+    };
+
+    if (!request.prompt.trim()) {
+        stream.markdown(
+            'Punni is ready. Try `@punni /ask`, `@punni /plan`, or `@punni /agent` followed by your request.'
+        );
+        return;
+    }
+
+    try {
+        switch (mode) {
+            case 'ask':
+                await runAskMode({
+                    query: request.prompt,
+                    messageId,
+                    signal: abortSignal,
+                    provider,
+                    retriever: retrieverRef,
+                    channels: ch,
+                    settings,
+                    postMessage,
+                });
+                break;
+
+            case 'plan':
+                stream.progress('Generating plan…');
+                await runPlanMode({
+                    query: request.prompt,
+                    messageId,
+                    signal: abortSignal,
+                    provider,
+                    retriever: retrieverRef,
+                    channels: ch,
+                    settings,
+                    postMessage,
+                });
+                break;
+
+            case 'agent': {
+                if (!activeWorkspaceRoot) {
+                    stream.markdown('Agent mode requires an open workspace.');
+                    return;
+                }
+
+                const permissions = new PermissionManager(
+                    context.workspaceState,
+                    ch,
+                    async (req) => {
+                        if (settings.agent.defaultPermission === 'allow') return 'allow-session';
+                        if (settings.agent.defaultPermission === 'deny') return 'deny';
+                        return askChatViewToolPermission(req.toolName, req.args, stream);
+                    }
+                );
+                const sandbox = new Sandbox(activeWorkspaceRoot);
+                const toolRuntime = new ToolRuntime({
+                    sandbox,
+                    permissions,
+                    channels: ch,
+                    workspaceRoot: activeWorkspaceRoot,
+                    retriever: retrieverRef,
+                    settings,
+                    onToolStart: (call) => stream.progress(`Running ${call.name}…`),
+                    onToolEnd: (result) => {
+                        stream.progress(`${result.toolName}: ${result.isError ? 'error' : 'ok'}`);
+                    },
+                });
+
+                await runAgentMode({
+                    query: request.prompt,
+                    messageId,
+                    signal: abortSignal,
+                    provider,
+                    retriever: retrieverRef,
+                    channels: ch,
+                    settings,
+                    toolRuntime,
+                    postMessage,
+                });
+                break;
+            }
+        }
+
+        await adapter.completion;
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!token.isCancellationRequested) {
+            stream.markdown(`\n\nError: ${message}`);
+        }
+    }
+}
+
+function openLegacyChat(context: vscode.ExtensionContext): void {
+    if (chatPanel) {
+        chatPanel.reveal();
+        return;
+    }
 
     const settings = getSettings();
 
-    chatPanel = vscode.window.createWebviewPanel(
-        'punni.chat',
-        'Punni',
-        vscode.ViewColumn.Beside,
-        { enableScripts: true, retainContextWhenHidden: true },
-    );
+    chatPanel = vscode.window.createWebviewPanel('punni.chat', 'Punni', vscode.ViewColumn.Beside, {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+    });
 
     const iconUri = chatPanel.webview.asWebviewUri(
-        vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.png'),
+        vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.png')
     );
 
     chatPanel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.png');
@@ -456,19 +1155,23 @@ function openChat(context: vscode.ExtensionContext): void {
     // Wire router → webview.
     router = new ModeRouter({
         provider,
-        retriever:           retrieverRef,
-        channels:            ch,
+        retriever: retrieverRef,
+        channels: ch,
         settings,
-        workspaceState:      context.workspaceState,
-        workspaceRoot:       activeWorkspaceRoot,
-        globalStoragePath:   context.globalStorageUri?.fsPath,
-        postMessage: msg => {
+        workspaceState: context.workspaceState,
+        workspaceRoot: activeWorkspaceRoot,
+        globalStoragePath: context.globalStorageUri?.fsPath,
+        postMessage: (msg) => {
             // Track assistant response for session history.
             if (msg.type === 'streamDelta') {
                 assistantBuffer += msg.delta;
             } else if (msg.type === 'streamEnd') {
                 if (assistantBuffer) {
-                    sessionManager.appendMessage({ role: 'assistant', content: assistantBuffer, timestamp: Date.now() });
+                    sessionManager.appendMessage({
+                        role: 'assistant',
+                        content: assistantBuffer,
+                        timestamp: Date.now(),
+                    });
                     assistantBuffer = '';
                     broadcastSessionsUpdate();
                 }
@@ -480,8 +1183,8 @@ function openChat(context: vscode.ExtensionContext): void {
             }
             if (chatPanel) void chatPanel.webview.postMessage(msg);
         },
-        onLoopAgentStateChange: armed => updateLoopAgentBadge(armed),
-        onModeChange:        mode => setStatusBar(mode, currentDot),
+        onLoopAgentStateChange: (armed) => updateLoopAgentBadge(armed),
+        onModeChange: (mode) => setStatusBar(mode, currentDot),
     });
 
     // Webview → extension messages.
@@ -495,11 +1198,15 @@ function openChat(context: vscode.ExtensionContext): void {
                 }
             }
             if (msg.type === 'sendMessage') {
-                sessionManager.appendMessage({ role: 'user', content: msg.text, timestamp: Date.now() });
+                sessionManager.appendMessage({
+                    role: 'user',
+                    content: msg.text,
+                    timestamp: Date.now(),
+                });
                 broadcastSessionsUpdate();
                 // Resolve attachment IDs → StoredAttachment before routing.
                 const atts = (msg.attachmentIds ?? [])
-                    .map(id => pendingAttachments.get(id))
+                    .map((id) => pendingAttachments.get(id))
                     .filter((a): a is StoredAttachment => a !== undefined);
                 for (const id of msg.attachmentIds ?? []) pendingAttachments.delete(id);
 
@@ -518,13 +1225,21 @@ function openChat(context: vscode.ExtensionContext): void {
                 // regardless of the declared mime type (the declared type and the
                 // actual dataUrl prefix may disagree for some clipboard sources).
                 const commaIdx = msg.dataUrl.indexOf(',');
-                const b64      = commaIdx >= 0 ? msg.dataUrl.slice(commaIdx + 1) : msg.dataUrl;
-                const buf      = Buffer.from(b64, 'base64');
-                const kind     = msg.mimeType.startsWith('image/') ? 'image' as const : 'text' as const;
+                const b64 = commaIdx >= 0 ? msg.dataUrl.slice(commaIdx + 1) : msg.dataUrl;
+                const buf = Buffer.from(b64, 'base64');
+                const kind = msg.mimeType.startsWith('image/')
+                    ? ('image' as const)
+                    : ('text' as const);
                 ch.punni.info(
-                    `[paste] id=${msg.id} mime=${msg.mimeType} dataUrl=${msg.dataUrl.length}B → buf=${buf.length}B`,
+                    `[paste] id=${msg.id} mime=${msg.mimeType} dataUrl=${msg.dataUrl.length}B → buf=${buf.length}B`
                 );
-                pendingAttachments.set(msg.id, { id: msg.id, name: msg.name, kind, mimeType: msg.mimeType, data: buf });
+                pendingAttachments.set(msg.id, {
+                    id: msg.id,
+                    name: msg.name,
+                    kind,
+                    mimeType: msg.mimeType,
+                    data: buf,
+                });
                 return; // no round-trip reply needed
             }
             if (msg.type === 'removeAttachment') {
@@ -553,15 +1268,21 @@ function openChat(context: vscode.ExtensionContext): void {
             void router.dispatch(msg);
         },
         undefined,
-        context.subscriptions,
+        context.subscriptions
     );
 
-    chatPanel.onDidDispose(() => { chatPanel = undefined; assistantBuffer = ''; }, undefined, context.subscriptions);
+    chatPanel.onDidDispose(
+        () => {
+            chatPanel = undefined;
+            assistantBuffer = '';
+        },
+        undefined,
+        context.subscriptions
+    );
 
     // Send initial Ollama health status to the newly opened panel.
     void probeHealth();
 }
-
 
 // ── Index stats panel ─────────────────────────────────────────────────────────
 
@@ -570,13 +1291,13 @@ function showIndexStats(): void {
         'punni.indexStats',
         'Punni: Index Stats',
         vscode.ViewColumn.Active,
-        { enableScripts: false },
+        { enableScripts: false }
     );
 
-    const storeId      = store?.id ?? 'unknown';
-    const totalChunks  = indexer?.totalChunks ?? 0;
-    const fileSummary  = indexer?.getManifestSummary() ?? [];
-    const indexState   = indexer ? 'Active' : 'No workspace';
+    const storeId = store?.id ?? 'unknown';
+    const totalChunks = indexer?.totalChunks ?? 0;
+    const fileSummary = indexer?.getManifestSummary() ?? [];
+    const indexState = indexer ? 'Active' : 'No workspace';
 
     panel.webview.html = indexStatsHtml(storeId, totalChunks, fileSummary, indexState);
 }
@@ -584,11 +1305,12 @@ function showIndexStats(): void {
 // ── Plan save ─────────────────────────────────────────────────────────────────
 
 async function savePlanMarkdown(plan: Plan): Promise<void> {
-    const defaultName = plan.title
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-        .slice(0, 60) || 'plan';
+    const defaultName =
+        plan.title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '')
+            .slice(0, 60) || 'plan';
 
     const defaultUri = activeWorkspaceRoot
         ? vscode.Uri.file(`${activeWorkspaceRoot}/${defaultName}.md`)
@@ -596,8 +1318,8 @@ async function savePlanMarkdown(plan: Plan): Promise<void> {
 
     const uri = await vscode.window.showSaveDialog({
         defaultUri,
-        filters: { 'Markdown': ['md'] },
-        title:   'Save Plan as Markdown',
+        filters: { Markdown: ['md'] },
+        title: 'Save Plan as Markdown',
     });
     if (!uri) return;
 
@@ -615,25 +1337,25 @@ const LAST_TASK_FILE_KEY = 'punni.loopAgent.lastTaskFile';
 async function startLoopAgent(context: vscode.ExtensionContext): Promise<void> {
     if (router.loopArmed) {
         void vscode.window.showWarningMessage(
-            'Punni: Loop Agent is already running. Use "Punni: Stop Loop Agent" to stop it.',
+            'Punni: Loop Agent is already running. Use "Punni: Stop Loop Agent" to stop it.'
         );
         return;
     }
 
     // File picker — filtered to *.md, remembers last choice.
-    const lastPath  = context.workspaceState.get<string>(LAST_TASK_FILE_KEY);
+    const lastPath = context.workspaceState.get<string>(LAST_TASK_FILE_KEY);
     const defaultUri = lastPath
         ? vscode.Uri.file(lastPath)
         : activeWorkspaceRoot
-            ? vscode.Uri.file(activeWorkspaceRoot)
-            : undefined;
+          ? vscode.Uri.file(activeWorkspaceRoot)
+          : undefined;
 
     const uris = await vscode.window.showOpenDialog({
         defaultUri,
-        canSelectMany:  false,
-        filters:        { 'Markdown task files': ['md'] },
-        title:          'Punni: Select Task File for Loop Agent',
-        openLabel:      'Arm Loop Agent',
+        canSelectMany: false,
+        filters: { 'Markdown task files': ['md'] },
+        title: 'Punni: Select Task File for Loop Agent',
+        openLabel: 'Arm Loop Agent',
     });
 
     if (!uris || uris.length === 0) return;
@@ -645,29 +1367,31 @@ async function startLoopAgent(context: vscode.ExtensionContext): Promise<void> {
     // Count pending tasks for the confirmation message.
     let taskCount = 0;
     try {
-        const { parseTaskFile }  = await import('./tasklist/Parser.js');
+        const { parseTaskFile } = await import('./tasklist/Parser.js');
         const { progressSummary } = await import('./tasklist/Walker.js');
         const fs = await import('node:fs');
-        const roots   = parseTaskFile(fs.readFileSync(taskFilePath, 'utf-8'));
+        const roots = parseTaskFile(fs.readFileSync(taskFilePath, 'utf-8'));
         const summary = progressSummary(roots);
         taskCount = summary.pending;
-    } catch { /* show modal anyway */ }
+    } catch {
+        /* show modal anyway */
+    }
 
     // Blocking confirmation modal.
-    const maxIter    = getSettings().loopAgent.maxIterations;
-    const perTask    = getSettings().loopAgent.maxIterationsPerTask;
-    const answer     = await vscode.window.showWarningMessage(
+    const maxIter = getSettings().loopAgent.maxIterations;
+    const perTask = getSettings().loopAgent.maxIterationsPerTask;
+    const answer = await vscode.window.showWarningMessage(
         `Arm Loop Agent on "${vscode.workspace.asRelativePath(taskFilePath)}"?\n\n` +
-        `${taskCount} pending task(s) · max ${maxIter} global / ${perTask} per-task iterations.\n\n` +
-        `The agent will run autonomously with bypass-armed permissions. ` +
-        `Always-deny rules and sandbox boundaries are still enforced.`,
+            `${taskCount} pending task(s) · max ${maxIter} global / ${perTask} per-task iterations.\n\n` +
+            `The agent will run autonomously with bypass-armed permissions. ` +
+            `Always-deny rules and sandbox boundaries are still enforced.`,
         { modal: true },
-        'Arm and Start',
+        'Arm and Start'
     );
     if (answer !== 'Arm and Start') return;
 
     // Open the chat panel so the user can see progress.
-    openChat(context);
+    openLegacyChat(context);
 
     // Start the loop.
     void router.startLoopAgent(taskFilePath);
@@ -676,18 +1400,36 @@ async function startLoopAgent(context: vscode.ExtensionContext): Promise<void> {
 // ── Attachment file picker ────────────────────────────────────────────────────
 
 async function openAttachmentPicker(): Promise<void> {
-    const settings   = getSettings();
-    const maxImages  = settings.vlm.maxImages;
+    const settings = getSettings();
+    const maxImages = settings.vlm.maxImages;
 
     const uris = await vscode.window.showOpenDialog({
-        canSelectFiles:  true,
-        canSelectMany:   true,
-        title:           'Punni: Attach files',
+        canSelectFiles: true,
+        canSelectMany: true,
+        title: 'Punni: Attach files',
         filters: {
-            'Images':    ['png', 'jpg', 'jpeg', 'gif', 'webp'],
-            'PDF':       ['pdf'],
-            'Text/Code': ['txt', 'md', 'ts', 'tsx', 'js', 'jsx', 'py', 'rs', 'go',
-                          'java', 'json', 'yaml', 'yml', 'toml', 'css', 'html', 'xml', 'sh'],
+            Images: ['png', 'jpg', 'jpeg', 'gif', 'webp'],
+            PDF: ['pdf'],
+            'Text/Code': [
+                'txt',
+                'md',
+                'ts',
+                'tsx',
+                'js',
+                'jsx',
+                'py',
+                'rs',
+                'go',
+                'java',
+                'json',
+                'yaml',
+                'yml',
+                'toml',
+                'css',
+                'html',
+                'xml',
+                'sh',
+            ],
         },
     });
 
@@ -696,25 +1438,27 @@ async function openAttachmentPicker(): Promise<void> {
     const added: AttachmentMeta[] = [];
 
     for (const uri of uris) {
-        const ext  = path.extname(uri.fsPath);
+        const ext = path.extname(uri.fsPath);
         const kind = classifyExtension(ext);
 
         // Enforce image cap.
         if (kind === 'image') {
-            const currentImages = [...pendingAttachments.values()].filter(a => a.kind === 'image').length;
+            const currentImages = [...pendingAttachments.values()].filter(
+                (a) => a.kind === 'image'
+            ).length;
             if (currentImages >= maxImages) {
                 void vscode.window.showWarningMessage(
-                    `Punni: Maximum of ${maxImages} images per message reached.`,
+                    `Punni: Maximum of ${maxImages} images per message reached.`
                 );
                 break;
             }
         }
 
         const rawData = await vscode.workspace.fs.readFile(uri);
-        const buf     = Buffer.from(rawData);
-        const name    = path.basename(uri.fsPath);
-        const mime    = mimeFromExt(ext);
-        const id      = globalThis.crypto.randomUUID();
+        const buf = Buffer.from(rawData);
+        const name = path.basename(uri.fsPath);
+        const mime = mimeFromExt(ext);
+        const id = globalThis.crypto.randomUUID();
 
         pendingAttachments.set(id, { id, name, kind, mimeType: mime, data: buf });
         ch.punni.info(`[picker] id=${id} name=${name} kind=${kind} buf=${buf.length}B`);
@@ -738,9 +1482,7 @@ let loopAgentBadge: vscode.StatusBarItem | undefined;
 function updateLoopAgentBadge(armed: boolean): void {
     if (armed) {
         if (!loopAgentBadge) {
-            loopAgentBadge = vscode.window.createStatusBarItem(
-                vscode.StatusBarAlignment.Right, 98,
-            );
+            loopAgentBadge = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98);
             loopAgentBadge.command = 'punni.loopAgent.stop';
             loopAgentBadge.tooltip = 'Punni Loop Agent is running — click to stop';
         }
@@ -756,71 +1498,129 @@ function updateLoopAgentBadge(armed: boolean): void {
 
 // ── Misc ──────────────────────────────────────────────────────────────────────
 
-
-
 // ── Settings panel ────────────────────────────────────────────────────────────
 
 function openSettings(context: vscode.ExtensionContext): void {
-    if (settingsPanel) { settingsPanel.reveal(); return; }
+    if (settingsPanel) {
+        settingsPanel.reveal();
+        return;
+    }
 
     settingsPanel = vscode.window.createWebviewPanel(
         'punni.settings',
         'Punni: Settings',
         vscode.ViewColumn.Active,
-        { enableScripts: true },
+        { enableScripts: true }
     );
 
     const settings = getSettings();
-    settingsPanel.webview.html = settingsWebviewHtml(settings);
+    void populateSettingsHtml(settingsPanel, settings);
 
     settingsPanel.webview.onDidReceiveMessage(
         async (msg: {
             type: string;
-            ollamaUrl?: string; chatModel?: string; embeddingModel?: string;
-            qdrantUrl?: string; qdrantApiKey?: string;
+            ollamaUrl?: string;
+            chatModel?: string;
+            embeddingModel?: string;
+            qdrantUrl?: string;
+            qdrantApiKey?: string;
             vlmModel?: string;
             url?: string;
         }) => {
             if (msg.type === 'settingsSave') {
                 try {
                     const cfg = vscode.workspace.getConfiguration('punni');
-                    await cfg.update('ollama.url',            msg.ollamaUrl,      vscode.ConfigurationTarget.Global);
-                    await cfg.update('ollama.chatModel',      msg.chatModel,      vscode.ConfigurationTarget.Global);
-                    await cfg.update('ollama.embeddingModel', msg.embeddingModel, vscode.ConfigurationTarget.Global);
-                    await cfg.update('qdrant.url',            msg.qdrantUrl,      vscode.ConfigurationTarget.Global);
-                    await cfg.update('qdrant.apiKey',         msg.qdrantApiKey,   vscode.ConfigurationTarget.Global);
-                    await cfg.update('vlm.model',             msg.vlmModel ?? '', vscode.ConfigurationTarget.Global);
+                    await cfg.update(
+                        'ollama.url',
+                        msg.ollamaUrl,
+                        vscode.ConfigurationTarget.Global
+                    );
+                    await cfg.update(
+                        'ollama.chatModel',
+                        msg.chatModel,
+                        vscode.ConfigurationTarget.Global
+                    );
+                    await cfg.update(
+                        'ollama.embeddingModel',
+                        msg.embeddingModel,
+                        vscode.ConfigurationTarget.Global
+                    );
+                    await cfg.update(
+                        'qdrant.url',
+                        msg.qdrantUrl,
+                        vscode.ConfigurationTarget.Global
+                    );
+                    await cfg.update(
+                        'qdrant.apiKey',
+                        msg.qdrantApiKey,
+                        vscode.ConfigurationTarget.Global
+                    );
+                    await cfg.update(
+                        'vlm.model',
+                        msg.vlmModel ?? '',
+                        vscode.ConfigurationTarget.Global
+                    );
                     // Refresh the panel HTML so displayed values match what was saved.
                     if (settingsPanel) {
-                        settingsPanel.webview.html = settingsWebviewHtml(getSettings());
+                        void populateSettingsHtml(settingsPanel, getSettings());
                     }
                     void settingsPanel?.webview.postMessage({ type: 'saveResult', ok: true });
                 } catch (e) {
                     void settingsPanel?.webview.postMessage({
-                        type: 'saveResult', ok: false, message: String(e),
+                        type: 'saveResult',
+                        ok: false,
+                        message: String(e),
                     });
                 }
                 return;
             }
             if (msg.type === 'testOllama' && msg.url !== undefined) {
                 const testProvider = new OllamaProvider({
-                    url: msg.url, requestTimeoutMs: 5000, keepAliveSec: 0,
+                    url: msg.url,
+                    requestTimeoutMs: 5000,
+                    keepAliveSec: 0,
                 });
                 const status = await testProvider.healthCheck();
                 void settingsPanel?.webview.postMessage({
-                    type: 'testResult', target: 'ollama',
-                    ok:      status.ok,
+                    type: 'testResult',
+                    target: 'ollama',
+                    ok: status.ok,
                     message: status.ok
                         ? `Connected (${status.latencyMs ?? '?'} ms)`
                         : (status.message ?? 'Unreachable'),
+                });
+                if (status.ok) {
+                    const modelLists = await safeListOllamaModelNames(msg.url, 5000);
+                    void settingsPanel?.webview.postMessage({
+                        type: 'ollamaModelsLoaded',
+                        chatModels: modelLists.chat,
+                        embedModels: modelLists.embedding,
+                    });
+                }
+                return;
+            }
+            if (msg.type === 'refreshOllamaModels' && msg.url !== undefined) {
+                const modelLists = await safeListOllamaModelNames(msg.url, 5000);
+                void settingsPanel?.webview.postMessage({
+                    type: 'ollamaModelsLoaded',
+                    chatModels: modelLists.chat,
+                    embedModels: modelLists.embedding,
+                });
+                void settingsPanel?.webview.postMessage({
+                    type: 'testResult',
+                    target: 'ollama',
+                    ok: modelLists.chat.length > 0 || modelLists.embedding.length > 0,
+                    message: `Loaded ${modelLists.chat.length} chat and ${modelLists.embedding.length} embedding model(s).`,
                 });
                 return;
             }
             if (msg.type === 'testQdrant' && msg.url !== undefined) {
                 if (!msg.url) {
                     void settingsPanel?.webview.postMessage({
-                        type: 'testResult', target: 'qdrant',
-                        ok: false, message: 'No URL configured (using in-memory store)',
+                        type: 'testResult',
+                        target: 'qdrant',
+                        ok: false,
+                        message: 'No URL configured (using in-memory store)',
                     });
                     return;
                 }
@@ -829,27 +1629,54 @@ function openSettings(context: vscode.ExtensionContext): void {
                         signal: AbortSignal.timeout(5000),
                     });
                     void settingsPanel?.webview.postMessage({
-                        type: 'testResult', target: 'qdrant',
-                        ok:      res.ok,
+                        type: 'testResult',
+                        target: 'qdrant',
+                        ok: res.ok,
                         message: res.ok ? 'Connected' : `HTTP ${res.status}`,
                     });
                 } catch (e) {
                     void settingsPanel?.webview.postMessage({
-                        type: 'testResult', target: 'qdrant',
-                        ok: false, message: String(e),
+                        type: 'testResult',
+                        target: 'qdrant',
+                        ok: false,
+                        message: String(e),
                     });
                 }
             }
         },
         undefined,
-        context.subscriptions,
+        context.subscriptions
     );
 
-    settingsPanel.onDidDispose(() => { settingsPanel = undefined; }, undefined, context.subscriptions);
+    settingsPanel.onDidDispose(
+        () => {
+            settingsPanel = undefined;
+        },
+        undefined,
+        context.subscriptions
+    );
 }
 
-function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
-    return /* html */`<!DOCTYPE html>
+async function populateSettingsHtml(
+    panel: vscode.WebviewPanel,
+    settings: ReturnType<typeof getSettings>
+): Promise<void> {
+    const modelLists = await safeListOllamaModelNames(settings.ollama.url, 5000);
+    panel.webview.html = settingsWebviewHtml(settings, modelLists);
+}
+
+function settingsWebviewHtml(
+    s: ReturnType<typeof getSettings>,
+    modelLists: { chat: string[]; embedding: string[] } = { chat: [], embedding: [] }
+): string {
+    const chatModelOptions = modelLists.chat
+        .map((m) => `<option value="${escHtml(m)}">${escHtml(m)}</option>`)
+        .join('');
+    const embedModelOptions = modelLists.embedding
+        .map((m) => `<option value="${escHtml(m)}">${escHtml(m)}</option>`)
+        .join('');
+
+    return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -888,7 +1715,8 @@ function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
   .row input { flex: 1; }
   input[type="text"],
   input[type="password"],
-  input[type="url"] {
+  input[type="url"],
+  select {
     width:        100%;
     background:   var(--vscode-input-background);
     color:        var(--vscode-input-foreground);
@@ -900,6 +1728,7 @@ function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
     outline:      none;
   }
   input:focus { border-color: var(--vscode-focusBorder); }
+  select:focus { border-color: var(--vscode-focusBorder); }
   .test-btn {
     padding:       5px 12px;
     border-radius: 3px;
@@ -948,6 +1777,14 @@ function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
   }
   #save-result.ok    { color: var(--vscode-testing-iconPassed, #73c991); }
   #save-result.error { color: var(--vscode-inputValidation-errorForeground, #f48771); }
+
+  .model-input {
+    margin-top: 6px;
+  }
+
+  .hidden {
+    display: none;
+  }
 </style>
 </head>
 <body>
@@ -959,14 +1796,17 @@ function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
 <div class="row">
   <input id="ollama-url" type="url" value="${escHtml(s.ollama.url)}" placeholder="http://localhost:11434">
   <button class="test-btn" id="test-ollama-btn">Test Connection</button>
+  <button class="test-btn" id="refresh-ollama-models-btn">Refresh Models</button>
 </div>
 <div class="status-line" id="ollama-status"></div>
 
 <label>Chat Model</label>
-<input id="chat-model" type="text" value="${escHtml(s.ollama.chatModel)}" placeholder="llama3.1:8b-instruct-q4_K_M">
+<select id="chat-model-select">${chatModelOptions}</select>
+<input id="chat-model-input" class="model-input hidden" type="text" value="${escHtml(s.ollama.chatModel)}" placeholder="llama3.1:8b-instruct-q4_K_M">
 
 <label>Embedding Model</label>
-<input id="embed-model" type="text" value="${escHtml(s.ollama.embeddingModel)}" placeholder="nomic-embed-text">
+<select id="embed-model-select">${embedModelOptions}</select>
+<input id="embed-model-input" class="model-input hidden" type="text" value="${escHtml(s.ollama.embeddingModel)}" placeholder="nomic-embed-text">
 
 <h3>Qdrant</h3>
 
@@ -993,12 +1833,62 @@ function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
 
 <script>
   const vscode = acquireVsCodeApi();
+  const initialModels = {
+    chat: ${JSON.stringify(modelLists.chat)},
+    embed: ${JSON.stringify(modelLists.embedding)}
+  };
+
+  function setModelOptions(kind, models, currentValue) {
+    const select = document.getElementById(kind + '-model-select');
+    const input = document.getElementById(kind + '-model-input');
+    const list = Array.isArray(models) ? models.filter(Boolean) : [];
+
+    select.innerHTML = '';
+
+    if (list.length === 0) {
+      select.classList.add('hidden');
+      input.classList.remove('hidden');
+      input.value = currentValue || '';
+      return;
+    }
+
+    select.classList.remove('hidden');
+    input.classList.add('hidden');
+
+    const current = (currentValue || '').trim();
+    const values = list.includes(current) || !current ? list : [current, ...list];
+    for (const model of values) {
+      const option = document.createElement('option');
+      option.value = model;
+      option.textContent = model;
+      select.appendChild(option);
+    }
+
+    select.value = current && values.includes(current) ? current : values[0];
+  }
+
+  function getModelValue(kind) {
+    const select = document.getElementById(kind + '-model-select');
+    const input = document.getElementById(kind + '-model-input');
+    if (!select.classList.contains('hidden')) return select.value.trim();
+    return input.value.trim();
+  }
+
+  setModelOptions('chat', initialModels.chat, ${JSON.stringify(s.ollama.chatModel)});
+  setModelOptions('embed', initialModels.embed, ${JSON.stringify(s.ollama.embeddingModel)});
 
   document.getElementById('test-ollama-btn').addEventListener('click', () => {
     const url = document.getElementById('ollama-url').value.trim();
     document.getElementById('ollama-status').textContent = 'Testing…';
     document.getElementById('ollama-status').className = 'status-line';
     vscode.postMessage({ type: 'testOllama', url });
+  });
+
+  document.getElementById('refresh-ollama-models-btn').addEventListener('click', () => {
+    const url = document.getElementById('ollama-url').value.trim();
+    document.getElementById('ollama-status').textContent = 'Refreshing model list…';
+    document.getElementById('ollama-status').className = 'status-line';
+    vscode.postMessage({ type: 'refreshOllamaModels', url });
   });
 
   document.getElementById('test-qdrant-btn').addEventListener('click', () => {
@@ -1012,8 +1902,8 @@ function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
     vscode.postMessage({
       type:            'settingsSave',
       ollamaUrl:       document.getElementById('ollama-url').value.trim(),
-      chatModel:       document.getElementById('chat-model').value.trim(),
-      embeddingModel:  document.getElementById('embed-model').value.trim(),
+      chatModel:       getModelValue('chat'),
+      embeddingModel:  getModelValue('embed'),
       qdrantUrl:       document.getElementById('qdrant-url').value.trim(),
       qdrantApiKey:    document.getElementById('qdrant-key').value,
       vlmModel:        document.getElementById('vlm-model').value.trim(),
@@ -1036,16 +1926,44 @@ function settingsWebviewHtml(s: ReturnType<typeof getSettings>): string {
         el.className   = 'error';
       }
     }
+      if (data.type === 'ollamaModelsLoaded') {
+        setModelOptions('chat', data.chatModels ?? [], getModelValue('chat'));
+        setModelOptions('embed', data.embedModels ?? [], getModelValue('embed'));
+      }
   });
 </script>
 </body>
 </html>`;
 }
 
+async function safeListOllamaModelNames(
+    url: string,
+    timeoutMs: number
+): Promise<{ chat: string[]; embedding: string[] }> {
+    try {
+        const testProvider = new OllamaProvider({
+            url,
+            requestTimeoutMs: timeoutMs,
+            keepAliveSec: 0,
+        });
+        const [chat, embedding] = await Promise.all([
+            testProvider.listChatModels(),
+            testProvider.listEmbeddingModels(),
+        ]);
+
+        return {
+            chat: chat.map((m) => m.id).sort((a, b) => a.localeCompare(b)),
+            embedding: embedding.map((m) => m.id).sort((a, b) => a.localeCompare(b)),
+        };
+    } catch {
+        return { chat: [], embedding: [] };
+    }
+}
+
 // ── Webview HTML ──────────────────────────────────────────────────────────────
 
 function chatWebviewHtml(iconUri: string = ''): string {
-    return /* html */`<!DOCTYPE html>
+    return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -2605,23 +3523,24 @@ function chatWebviewHtml(iconUri: string = ''): string {
 }
 
 function indexStatsHtml(
-    storeId:      string,
-    totalChunks:  number,
-    fileSummary:  Array<{ filePath: string; chunks: number }>,
-    indexState:   string,
+    storeId: string,
+    totalChunks: number,
+    fileSummary: Array<{ filePath: string; chunks: number }>,
+    indexState: string
 ): string {
     const rows = fileSummary
         .sort((a, b) => b.chunks - a.chunks)
         .slice(0, 50)
-        .map(f => `<tr><td>${escHtml(f.filePath)}</td><td>${f.chunks}</td></tr>`)
+        .map((f) => `<tr><td>${escHtml(f.filePath)}</td><td>${f.chunks}</td></tr>`)
         .join('\n');
 
-    const tableSection = fileSummary.length > 0
-        ? `<h3 style="margin:1.5rem 0 .5rem">Top files (${Math.min(fileSummary.length, 50)} of ${fileSummary.length})</h3>
+    const tableSection =
+        fileSummary.length > 0
+            ? `<h3 style="margin:1.5rem 0 .5rem">Top files (${Math.min(fileSummary.length, 50)} of ${fileSummary.length})</h3>
            <table><tr><th>File</th><th>Chunks</th></tr>${rows}</table>`
-        : '';
+            : '';
 
-    return /* html */`<!DOCTYPE html>
+    return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">

@@ -3,14 +3,8 @@
     "tasks": [
         {
             "label": "build",
-            "type": "shell",
-            "command": "npm run build",
-            "options": {
-                "shell": {
-                    "executable": "cmd.exe",
-                    "args": ["/d", "/c"]
-                }
-            },
+            "type": "npm",
+            "script": "build",
             "group": {
                 "kind": "build",
                 "isDefault": true

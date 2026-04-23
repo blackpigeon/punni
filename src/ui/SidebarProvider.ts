@@ -11,6 +11,7 @@ export type SidebarInMessage =
     | { type: 'renameSession';  sessionId: string; name: string }
     | { type: 'sidebarSettingsSave'; ollamaUrl: string; chatModel: string; embeddingModel: string; qdrantUrl: string; qdrantApiKey: string }
     | { type: 'sidebarTestOllama'; url: string }
+    | { type: 'sidebarRefreshOllamaModels'; url: string }
     | { type: 'sidebarTestQdrant'; url: string };
 
 // ── Messages: extension → sidebar webview ─────────────────────────────────────
@@ -20,7 +21,17 @@ export type SidebarOutMessage =
     | { type: 'indexStatsUpdated'; storeId: string; chunks: number; files: number; state: string }
     | { type: 'sidebarSaveResult'; ok: boolean; message?: string }
     | { type: 'sidebarTestResult'; target: 'ollama' | 'qdrant'; ok: boolean; message: string }
-    | { type: 'settingsLoaded';    ollamaUrl: string; chatModel: string; embedModel: string; qdrantUrl: string; qdrantApiKey: string }
+  | {
+    type: 'settingsLoaded';
+    ollamaUrl: string;
+    chatModel: string;
+    embedModel: string;
+    qdrantUrl: string;
+    qdrantApiKey: string;
+    chatModels?: string[];
+    embedModels?: string[];
+  }
+  | { type: 'ollamaModelsLoaded'; chatModels: string[]; embedModels: string[] }
     | { type: 'switchTab';         tab: 'sessions' | 'stats' | 'settings' };
 
 // ── Provider ──────────────────────────────────────────────────────────────────
@@ -244,7 +255,8 @@ function sidebarHtml(): string {
 
   input[type="text"],
   input[type="password"],
-  input[type="url"] {
+  input[type="url"],
+  select {
     width:        100%;
     background:   var(--vscode-input-background);
     color:        var(--vscode-input-foreground);
@@ -256,6 +268,7 @@ function sidebarHtml(): string {
     outline:      none;
   }
   input:focus { border-color: var(--vscode-focusBorder); }
+  select:focus { border-color: var(--vscode-focusBorder); }
 
   .test-btn {
     padding:      4px 9px;
@@ -309,6 +322,14 @@ function sidebarHtml(): string {
     margin-top: 6px;
     line-height: 1.4;
   }
+
+  .model-input {
+    margin-top: 6px;
+  }
+
+  .hidden {
+    display: none;
+  }
 </style>
 </head>
 <body>
@@ -340,14 +361,17 @@ function sidebarHtml(): string {
   <div class="row">
     <input id="ollama-url" type="url" placeholder="http://localhost:11434">
     <button class="test-btn" id="test-ollama">Test</button>
+    <button class="test-btn" id="refresh-ollama-models">Refresh Models</button>
   </div>
   <div class="status-line" id="ollama-status"></div>
 
   <label>Chat Model</label>
-  <input id="chat-model" type="text" placeholder="llama3.1:8b-instruct-q4_K_M">
+  <select id="chat-model-select"></select>
+  <input id="chat-model-input" class="model-input hidden" type="text" placeholder="llama3.1:8b-instruct-q4_K_M">
 
   <label>Embedding Model</label>
-  <input id="embed-model" type="text" placeholder="nomic-embed-text">
+  <select id="embed-model-select"></select>
+  <input id="embed-model-input" class="model-input hidden" type="text" placeholder="nomic-embed-text">
 
   <div class="s-section">Qdrant</div>
   <label>Base URL <span style="opacity:.5">(empty = in-memory)</span></label>
@@ -466,12 +490,58 @@ function sidebarHtml(): string {
     el.className   = 'state-pill ' + d.state;
   }
 
+  function setModelOptions(kind, models, currentValue) {
+    const select = document.getElementById(kind + '-model-select');
+    const input = document.getElementById(kind + '-model-input');
+    const list = Array.isArray(models) ? models.filter(Boolean) : [];
+
+    select.innerHTML = '';
+
+    if (list.length === 0) {
+      select.classList.add('hidden');
+      input.classList.remove('hidden');
+      input.value = currentValue || '';
+      return;
+    }
+
+    select.classList.remove('hidden');
+    input.classList.add('hidden');
+
+    const current = (currentValue || '').trim();
+    const values = list.includes(current) || !current ? list : [current, ...list];
+
+    for (const model of values) {
+      const option = document.createElement('option');
+      option.value = model;
+      option.textContent = model;
+      select.appendChild(option);
+    }
+
+    select.value = current && values.includes(current) ? current : values[0];
+  }
+
+  function getModelValue(kind) {
+    const select = document.getElementById(kind + '-model-select');
+    const input = document.getElementById(kind + '-model-input');
+    if (!select.classList.contains('hidden')) {
+      return select.value.trim();
+    }
+    return input.value.trim();
+  }
+
   // ── Settings ───────────────────────────────────────────────────────────────
   document.getElementById('test-ollama').addEventListener('click', () => {
     const url = document.getElementById('ollama-url').value.trim();
     document.getElementById('ollama-status').textContent = 'Testing…';
     document.getElementById('ollama-status').className   = 'status-line';
     vscode.postMessage({ type: 'sidebarTestOllama', url });
+  });
+
+  document.getElementById('refresh-ollama-models').addEventListener('click', () => {
+    const url = document.getElementById('ollama-url').value.trim();
+    document.getElementById('ollama-status').textContent = 'Refreshing model list…';
+    document.getElementById('ollama-status').className   = 'status-line';
+    vscode.postMessage({ type: 'sidebarRefreshOllamaModels', url });
   });
 
   document.getElementById('test-qdrant').addEventListener('click', () => {
@@ -485,8 +555,8 @@ function sidebarHtml(): string {
     vscode.postMessage({
       type:           'sidebarSettingsSave',
       ollamaUrl:      document.getElementById('ollama-url').value.trim(),
-      chatModel:      document.getElementById('chat-model').value.trim(),
-      embeddingModel: document.getElementById('embed-model').value.trim(),
+      chatModel:      getModelValue('chat'),
+      embeddingModel: getModelValue('embed'),
       qdrantUrl:      document.getElementById('qdrant-url').value.trim(),
       qdrantApiKey:   document.getElementById('qdrant-key').value,
     });
@@ -517,10 +587,14 @@ function sidebarHtml(): string {
       }
       case 'settingsLoaded':
         document.getElementById('ollama-url').value  = data.ollamaUrl    ?? '';
-        document.getElementById('chat-model').value  = data.chatModel    ?? '';
-        document.getElementById('embed-model').value = data.embedModel   ?? '';
         document.getElementById('qdrant-url').value  = data.qdrantUrl    ?? '';
         document.getElementById('qdrant-key').value  = data.qdrantApiKey ?? '';
+        setModelOptions('chat', data.chatModels ?? [], data.chatModel ?? '');
+        setModelOptions('embed', data.embedModels ?? [], data.embedModel ?? '');
+        break;
+      case 'ollamaModelsLoaded':
+        setModelOptions('chat', data.chatModels ?? [], getModelValue('chat'));
+        setModelOptions('embed', data.embedModels ?? [], getModelValue('embed'));
         break;
       case 'switchTab': {
         const btn = document.querySelector('.tab[data-tab="' + data.tab + '"]');
