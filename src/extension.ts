@@ -44,6 +44,9 @@ let indexer: Indexer | undefined;
 let statusBar: vscode.StatusBarItem;
 let indexStatusBar: vscode.StatusBarItem;
 let currentDot: string = '○';
+let currentStatusMode: PunniMode = 'ask';
+let statusBarAnimationTimer: NodeJS.Timeout | undefined;
+let statusBarAnimationFrame = 0;
 let activeWorkspaceRoot: string | undefined;
 let sessionManager: SessionManager;
 let sidebarProvider: SidebarProvider;
@@ -66,6 +69,15 @@ const MODE_LABELS: Record<PunniMode, string> = {
     plan: 'Plan',
     loopAgent: 'Loop',
 };
+
+const STATUS_BAR_ICON_FRAMES = [
+  '◜ $(punni-logo)',
+  '◠ $(punni-logo)',
+  '◝ $(punni-logo)',
+  '◞ $(punni-logo)',
+  '◡ $(punni-logo)',
+  '◟ $(punni-logo)',
+];
 
 // ── Activation ────────────────────────────────────────────────────────────────
 
@@ -119,6 +131,8 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(statusBar);
     setStatusBar('ask', '○');
     statusBar.show();
+    startStatusBarAnimation();
+    context.subscriptions.push(new vscode.Disposable(stopStatusBarAnimation));
 
     indexStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
     indexStatusBar.command = 'punni.showIndexStats';
@@ -230,6 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
+  stopStatusBarAnimation();
     router?.disarm();
     indexer?.stop();
     ch?.punni.info('Punni deactivated.');
@@ -277,10 +292,32 @@ async function rebuildIndex(): Promise<void> {
 // ── Status bar ────────────────────────────────────────────────────────────────
 
 function setStatusBar(mode: PunniMode, dot: string): void {
-    statusBar.text = `Punni: ${MODE_LABELS[mode]} ${dot}`;
+  currentStatusMode = mode;
+  currentDot = dot;
+  statusBar.text = formatStatusBarText(mode, dot);
     statusBar.tooltip = `Punni — ${MODE_LABELS[mode]} mode  (${
         dot === '●' ? 'Ollama reachable' : dot === '○' ? 'checking Ollama…' : 'Ollama unreachable'
     })`;
+}
+
+function formatStatusBarText(mode: PunniMode, dot: string): string {
+  const icon = STATUS_BAR_ICON_FRAMES[statusBarAnimationFrame % STATUS_BAR_ICON_FRAMES.length];
+  return `${icon} ${MODE_LABELS[mode]} ${dot}`;
+}
+
+function startStatusBarAnimation(): void {
+  if (statusBarAnimationTimer) return;
+  statusBarAnimationTimer = setInterval(() => {
+    if (!statusBar) return;
+    statusBarAnimationFrame = (statusBarAnimationFrame + 1) % STATUS_BAR_ICON_FRAMES.length;
+    statusBar.text = formatStatusBarText(currentStatusMode, currentDot);
+  }, 250);
+}
+
+function stopStatusBarAnimation(): void {
+  if (!statusBarAnimationTimer) return;
+  clearInterval(statusBarAnimationTimer);
+  statusBarAnimationTimer = undefined;
 }
 
 function updateIndexStatusBar(status: IndexerStatus): void {

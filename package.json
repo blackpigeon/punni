@@ -58,6 +58,15 @@
                 ]
             }
         ],
+        "icons": {
+            "punni-logo": {
+                "description": "Punni logo",
+                "default": {
+                    "fontPath": "./media/punni-icons.woff2",
+                    "fontCharacter": "\\E001"
+                }
+            }
+        },
         "viewsContainers": {
             "activitybar": [
                 {
@@ -344,6 +353,7 @@
     },
     "scripts": {
         "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --external:fsevents --platform=node --format=cjs --target=node20",
+        "generate-icons": "node scripts/generate-icon-font.mjs",
         "watch": "npm run build -- --watch",
         "typecheck": "tsc --noEmit",
         "lint": "eslint src --ext .ts,.tsx",
@@ -360,6 +370,9 @@
         "esbuild": "^0.20.0",
         "eslint": "^8.57.0",
         "prettier": "^3.2.0",
+        "svg2ttf": "^6.0.3",
+        "svgicons2svgfont": "^15.0.1",
+        "ttf2woff2": "^8.0.1",
         "typescript": "^5.4.0",
         "vitest": "^1.4.0"
     },
