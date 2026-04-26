@@ -12,20 +12,8 @@ import { Indexer, type IndexerStatus } from './rag/Indexer.js';
 import { ModeRouter } from './modes/ModeRouter.js';
 import { IgnoreFilter } from './util/ignore.js';
 import { workspaceHash } from './util/hash.js';
-import { runAskMode } from './modes/ask.js';
-import { runAgentMode } from './modes/agent.js';
-import { planToMarkdown, runPlanMode } from './modes/plan.js';
-import { Sandbox } from './agent/Sandbox.js';
-import { PermissionManager, type PermissionDecision } from './agent/PermissionManager.js';
-import { ToolRuntime } from './tools/ToolRuntime.js';
-import type {
-    WebviewMessage,
-    PunniMode,
-    Plan,
-    AttachmentMeta,
-    ExtensionMessage,
-    Citation,
-} from './ui/rpc.js';
+import { planToMarkdown } from './modes/plan.js';
+import type { WebviewMessage, PunniMode, AttachmentMeta, Plan } from './ui/rpc.js';
 import type { VectorStore } from './stores/VectorStore.js';
 import { SessionManager } from './ui/SessionManager.js';
 import { SidebarProvider } from './ui/SidebarProvider.js';
@@ -56,8 +44,6 @@ let assistantBuffer = '';
 const OLLAMA_INSTALL_PROMPT_KEY = 'punni.onboarding.ollama.installPrompted.v1';
 const OLLAMA_NOMIC_EMBED_READY_KEY = 'punni.onboarding.ollama.nomicEmbedReady.v1';
 const REQUIRED_EMBED_MODEL = 'nomic-embed-text';
-const PUNNI_CHAT_PARTICIPANT_ID = 'blackpigeon.punni.chat';
-const CHAT_VIEW_OPEN_COMMAND_CANDIDATES = ['workbench.action.chat.open', 'chat.open'];
 
 // Attachments waiting to be consumed by the next sendMessage.
 // Keyed by UUID; cleared when the message is dispatched.
@@ -70,18 +56,11 @@ const MODE_LABELS: Record<PunniMode, string> = {
     loopAgent: 'Loop',
 };
 
-const STATUS_BAR_ICON_FRAMES = [
-  '◜ $(punni-logo)',
-  '◠ $(punni-logo)',
-  '◝ $(punni-logo)',
-  '◞ $(punni-logo)',
-  '◡ $(punni-logo)',
-  '◟ $(punni-logo)',
-];
+const STATUS_BAR_ICON_FRAMES = ['◜', '◠', '◝', '◞', '◡', '◟'];
 
 // ── Activation ────────────────────────────────────────────────────────────────
 
-export function activate(context: vscode.ExtensionContext): void {
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
     ctx = context;
     ch = initChannels(context.subscriptions);
     ch.punni.info('Punni activating…');
@@ -100,27 +79,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // Vector store — Qdrant if configured, in-memory fallback otherwise.
     const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     activeWorkspaceRoot = workspaceRoot;
-    const useQdrant = settings.qdrant.url.length > 0 && workspaceRoot !== undefined;
-
-    if (useQdrant) {
-        store = new QdrantStore({
-            url: settings.qdrant.url,
-            apiKey: settings.qdrant.apiKey || undefined,
-            collectionPrefix: settings.qdrant.collectionPrefix,
-        });
-        ch.punni.info(`Using Qdrant at ${settings.qdrant.url}.`);
-    } else {
-        store = new InMemoryStore({
-            maxChunks: settings.rag.fallback.maxChunks,
-            weights: { cosine: 0.7, bm25: 0.3, rg: 0.0 },
-            persistenceDir: context.globalStorageUri
-                ? vscode.Uri.joinPath(context.globalStorageUri, 'fallback').fsPath
-                : undefined,
-        });
-        if (!settings.qdrant.url) {
-            ch.punni.info('Qdrant URL not configured — using in-memory fallback store.');
-        }
-    }
+    store = await initializeVectorStore(context, settings, workspaceRoot);
 
     retrieverRef = new Retriever(store, embedder);
     const retriever = retrieverRef;
@@ -133,6 +92,11 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar.show();
     startStatusBarAnimation();
     context.subscriptions.push(new vscode.Disposable(stopStatusBarAnimation));
+    context.subscriptions.push(
+        vscode.window.onDidChangeActiveColorTheme(() => {
+            statusBar.text = formatStatusBarText(currentStatusMode, currentDot);
+        })
+    );
 
     indexStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
     indexStatusBar.command = 'punni.showIndexStats';
@@ -146,14 +110,6 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider(SidebarProvider.viewId, sidebarProvider)
     );
-
-    const chatParticipant = vscode.chat.createChatParticipant(
-        PUNNI_CHAT_PARTICIPANT_ID,
-        (request, chatContext, stream, token) =>
-            handleChatParticipantRequest(context, request, chatContext, stream, token)
-    );
-    chatParticipant.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.png');
-    context.subscriptions.push(chatParticipant);
 
     // Health probe.
     void probeHealth();
@@ -184,9 +140,10 @@ export function activate(context: vscode.ExtensionContext): void {
             extraPatterns: settings.indexer.extraIgnore,
         });
 
-        const collectionName = useQdrant
-            ? `${settings.qdrant.collectionPrefix}-${workspaceHash(workspaceRoot)}`
-            : 'default';
+        const collectionName =
+            store.id === 'qdrant'
+                ? `${settings.qdrant.collectionPrefix}-${workspaceHash(workspaceRoot)}`
+                : 'default';
 
         indexer = new Indexer({
             store,
@@ -213,7 +170,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     // Commands.
     const cmds: Array<[string, () => unknown]> = [
-        ['punni.openChat', () => void openBuiltinChatView()],
+        ['punni.openChat', () => openLegacyChat(context)],
         ['punni.openLegacyChat', () => openLegacyChat(context)],
         ['punni.setMode.ask', () => router.setMode('ask')],
         ['punni.setMode.agent', () => router.setMode('agent')],
@@ -240,11 +197,55 @@ export function activate(context: vscode.ExtensionContext): void {
         context.subscriptions.push(vscode.commands.registerCommand(id, handler));
     }
 
+    async function initializeVectorStore(
+        context: vscode.ExtensionContext,
+        settings: ReturnType<typeof getSettings>,
+        workspaceRoot: string | undefined
+    ): Promise<VectorStore> {
+        const fallbackStore = createFallbackStore(context, settings);
+
+        if (!workspaceRoot || !settings.qdrant.url) {
+            if (!settings.qdrant.url) {
+                ch.punni.info('Qdrant URL not configured — using in-memory fallback store.');
+            }
+            return fallbackStore;
+        }
+
+        const qdrantStore = new QdrantStore({
+            url: settings.qdrant.url,
+            apiKey: settings.qdrant.apiKey || undefined,
+            collectionPrefix: settings.qdrant.collectionPrefix,
+        });
+        const health = await qdrantStore.healthCheck();
+
+        if (health.ok) {
+            ch.punni.info(`Using Qdrant at ${settings.qdrant.url}.`);
+            return qdrantStore;
+        }
+
+        ch.punni.warn(
+            `Qdrant unreachable at ${settings.qdrant.url}; falling back to in-memory store. ${health.message ?? ''}`.trim()
+        );
+        return fallbackStore;
+    }
+
+    function createFallbackStore(
+        context: vscode.ExtensionContext,
+        settings: ReturnType<typeof getSettings>
+    ): VectorStore {
+        return new InMemoryStore({
+            maxChunks: settings.rag.fallback.maxChunks,
+            weights: { cosine: 0.7, bm25: 0.3, rg: 0.0 },
+            persistenceDir: context.globalStorageUri
+                ? vscode.Uri.joinPath(context.globalStorageUri, 'fallback').fsPath
+                : undefined,
+        });
+    }
     ch.punni.info('Punni activated.');
 }
 
 export function deactivate(): void {
-  stopStatusBarAnimation();
+    stopStatusBarAnimation();
     router?.disarm();
     indexer?.stop();
     ch?.punni.info('Punni deactivated.');
@@ -292,32 +293,49 @@ async function rebuildIndex(): Promise<void> {
 // ── Status bar ────────────────────────────────────────────────────────────────
 
 function setStatusBar(mode: PunniMode, dot: string): void {
-  currentStatusMode = mode;
-  currentDot = dot;
-  statusBar.text = formatStatusBarText(mode, dot);
+    currentStatusMode = mode;
+    currentDot = dot;
+    statusBar.text = formatStatusBarText(mode, dot);
     statusBar.tooltip = `Punni — ${MODE_LABELS[mode]} mode  (${
         dot === '●' ? 'Ollama reachable' : dot === '○' ? 'checking Ollama…' : 'Ollama unreachable'
     })`;
 }
 
+function shouldUseDarkGlyphForTheme(): boolean {
+    const kind = vscode.window.activeColorTheme.kind;
+    if (kind === vscode.ColorThemeKind.Dark) {
+        return true;
+    }
+    if (kind !== vscode.ColorThemeKind.Light) {
+        return false;
+    }
+    const themeName =
+        vscode.workspace.getConfiguration('workbench').get<string>('colorTheme') ?? '';
+    return /(visual studio|light\+|quiet light)/i.test(themeName);
+}
+
+function getStatusBarIconId(): string {
+    return shouldUseDarkGlyphForTheme() ? 'punni-logo-dark' : 'punni-logo-light';
+}
+
 function formatStatusBarText(mode: PunniMode, dot: string): string {
-  const icon = STATUS_BAR_ICON_FRAMES[statusBarAnimationFrame % STATUS_BAR_ICON_FRAMES.length];
-  return `${icon} ${MODE_LABELS[mode]} ${dot}`;
+    const frame = STATUS_BAR_ICON_FRAMES[statusBarAnimationFrame % STATUS_BAR_ICON_FRAMES.length];
+    return `${frame} $(${getStatusBarIconId()}) ${MODE_LABELS[mode]} ${dot}`;
 }
 
 function startStatusBarAnimation(): void {
-  if (statusBarAnimationTimer) return;
-  statusBarAnimationTimer = setInterval(() => {
-    if (!statusBar) return;
-    statusBarAnimationFrame = (statusBarAnimationFrame + 1) % STATUS_BAR_ICON_FRAMES.length;
-    statusBar.text = formatStatusBarText(currentStatusMode, currentDot);
-  }, 250);
+    if (statusBarAnimationTimer) return;
+    statusBarAnimationTimer = setInterval(() => {
+        if (!statusBar) return;
+        statusBarAnimationFrame = (statusBarAnimationFrame + 1) % STATUS_BAR_ICON_FRAMES.length;
+        statusBar.text = formatStatusBarText(currentStatusMode, currentDot);
+    }, 250);
 }
 
 function stopStatusBarAnimation(): void {
-  if (!statusBarAnimationTimer) return;
-  clearInterval(statusBarAnimationTimer);
-  statusBarAnimationTimer = undefined;
+    if (!statusBarAnimationTimer) return;
+    clearInterval(statusBarAnimationTimer);
+    statusBarAnimationTimer = undefined;
 }
 
 function updateIndexStatusBar(status: IndexerStatus): void {
@@ -799,373 +817,6 @@ async function handleSidebarMessage(msg: SidebarInMessage): Promise<void> {
 let chatPanel: vscode.WebviewPanel | undefined;
 let settingsPanel: vscode.WebviewPanel | undefined;
 
-function resolveChatMode(
-    command: string | undefined
-): Extract<PunniMode, 'ask' | 'agent' | 'plan'> {
-    switch (command) {
-        case 'agent':
-            return 'agent';
-        case 'plan':
-            return 'plan';
-        default:
-            return 'ask';
-    }
-}
-
-function toCitationLocation(citation: Citation): vscode.Location {
-    const startLine = Math.max(citation.startLine - 1, 0);
-    const endLine = Math.max(citation.endLine - 1, startLine);
-    return new vscode.Location(
-        vscode.Uri.file(citation.filePath),
-        new vscode.Range(startLine, 0, endLine, 0)
-    );
-}
-
-function renderPlanForChat(plan: Plan): string {
-    const lines: string[] = [`# ${plan.title}`, ''];
-
-    if (plan.context.trim()) {
-        lines.push('## Context', '', plan.context.trim(), '');
-    }
-
-    lines.push('## Steps', '');
-    for (const step of plan.steps) {
-        lines.push(`1. ${step.description}`);
-        if (step.files_touched.length > 0) {
-            lines.push(`Files: ${step.files_touched.join(', ')}`);
-        }
-        lines.push(`Verify: ${step.verification}`);
-        lines.push('');
-    }
-
-    if (plan.risks.length > 0) {
-        lines.push('## Risks', '');
-        for (const risk of plan.risks) lines.push(`- ${risk}`);
-        lines.push('');
-    }
-
-    if (plan.open_questions.length > 0) {
-        lines.push('## Open Questions', '');
-        for (const question of plan.open_questions) lines.push(`- ${question}`);
-        lines.push('');
-    }
-
-    return lines.join('\n').trim();
-}
-
-function emitCitationsToChat(stream: vscode.ChatResponseStream, citations?: Citation[]): void {
-    if (!citations || citations.length === 0) return;
-
-    stream.markdown('\n\nReferences:\n');
-    for (const citation of citations) {
-        stream.anchor(toCitationLocation(citation), citation.label);
-    }
-}
-
-function createChatStreamAdapter(
-    stream: vscode.ChatResponseStream,
-    mode: Extract<PunniMode, 'ask' | 'agent' | 'plan'>
-): { postMessage: (msg: ExtensionMessage) => void; completion: Promise<void> } {
-    let settled = false;
-    let resolveCompletion!: () => void;
-    let rejectCompletion!: (reason?: unknown) => void;
-
-    const completion = new Promise<void>((resolve, reject) => {
-        resolveCompletion = resolve;
-        rejectCompletion = reject;
-    });
-
-    const settle = (fn: () => void): void => {
-        if (settled) return;
-        settled = true;
-        fn();
-    };
-
-    return {
-        postMessage: (msg: ExtensionMessage) => {
-            switch (msg.type) {
-                case 'streamDelta':
-                    if (mode !== 'plan') {
-                        stream.markdown(msg.delta);
-                    }
-                    break;
-
-                case 'streamEnd':
-                    emitCitationsToChat(stream, msg.citations);
-                    settle(() => resolveCompletion());
-                    break;
-
-                case 'streamError':
-                    stream.markdown(`\n\nError: ${msg.error}`);
-                    settle(() => rejectCompletion(new Error(msg.error)));
-                    break;
-
-                case 'planReady':
-                    stream.markdown(renderPlanForChat(msg.plan));
-                    emitCitationsToChat(stream, msg.citations);
-                    settle(() => resolveCompletion());
-                    break;
-
-                case 'toolResult':
-                    stream.progress(`${msg.toolName}: ${msg.isError ? 'error' : 'ok'}`);
-                    break;
-
-                case 'agentPaused':
-                    stream.progress(
-                        `Agent paused at iteration ${msg.iteration}/${msg.maxIterations}.`
-                    );
-                    break;
-
-                case 'vlmStatus':
-                    stream.progress(msg.status);
-                    break;
-
-                case 'toolPermissionRequest':
-                    stream.progress(
-                        `Permission request for ${msg.toolName} cannot be shown in Chat View.`
-                    );
-                    break;
-
-                default:
-                    break;
-            }
-        },
-        completion,
-    };
-}
-
-function createAbortSignalFromCancellationToken(token: vscode.CancellationToken): AbortSignal {
-    const controller = new AbortController();
-    if (token.isCancellationRequested) {
-        controller.abort();
-        return controller.signal;
-    }
-
-    const subscription = token.onCancellationRequested(() => {
-        controller.abort();
-        subscription.dispose();
-    });
-
-    return controller.signal;
-}
-
-async function askChatViewToolPermission(
-    toolName: string,
-    args: Record<string, unknown>,
-    stream: vscode.ChatResponseStream
-): Promise<PermissionDecision> {
-    stream.progress(`Approval required for ${toolName}.`);
-
-    const argsSummary = JSON.stringify(args, null, 2);
-    const items: Array<vscode.QuickPickItem & { decision: PermissionDecision }> = [
-        {
-            label: 'Allow once',
-            description: 'Run this tool one time',
-            detail: argsSummary,
-            decision: 'allow-once',
-        },
-        {
-            label: 'Allow for session',
-            description: 'Remember until VS Code reloads',
-            detail: argsSummary,
-            decision: 'allow-session',
-        },
-        {
-            label: 'Always allow',
-            description: 'Persist approval for this tool in the workspace',
-            detail: argsSummary,
-            decision: 'always-allow',
-        },
-        {
-            label: 'Deny once',
-            description: 'Block this tool call now',
-            detail: argsSummary,
-            decision: 'deny',
-        },
-        {
-            label: 'Always deny',
-            description: 'Persist denial for this tool in the workspace',
-            detail: argsSummary,
-            decision: 'always-deny',
-        },
-    ];
-
-    const picked = await vscode.window.showQuickPick(items, {
-        title: `Punni agent approval: ${toolName}`,
-        placeHolder: 'Choose how Punni should handle this tool request',
-        ignoreFocusOut: true,
-        matchOnDescription: true,
-        matchOnDetail: true,
-    });
-
-    return picked?.decision ?? 'deny';
-}
-
-async function openBuiltinChatView(): Promise<void> {
-    const commands = await vscode.commands.getCommands(true);
-    const commandId = CHAT_VIEW_OPEN_COMMAND_CANDIDATES.find((candidate) =>
-        commands.includes(candidate)
-    );
-
-    if (!commandId) {
-        openLegacyChat(ctx);
-        void vscode.window.showWarningMessage(
-            'Punni: VS Code Chat View command was not found. Opened the legacy Punni chat instead.'
-        );
-        return;
-    }
-
-    try {
-        await vscode.commands.executeCommand(commandId, `@punni `);
-    } catch {
-        try {
-            await vscode.commands.executeCommand(commandId);
-        } catch (err) {
-            openLegacyChat(ctx);
-            void vscode.window.showWarningMessage(
-                `Punni: failed to open Chat View (${String(err)}). Opened the legacy Punni chat instead.`
-            );
-        }
-    }
-}
-
-async function handleChatParticipantRequest(
-    context: vscode.ExtensionContext,
-    request: vscode.ChatRequest,
-    _chatContext: vscode.ChatContext,
-    stream: vscode.ChatResponseStream,
-    token: vscode.CancellationToken
-): Promise<void> {
-    const mode = resolveChatMode(request.command);
-    const settings = getSettings();
-    const messageId = globalThis.crypto.randomUUID();
-    const adapter = createChatStreamAdapter(stream, mode);
-    const abortSignal = createAbortSignalFromCancellationToken(token);
-
-    sessionManager.appendMessage({ role: 'user', content: request.prompt, timestamp: Date.now() });
-    sessionManager.setMode(mode);
-    broadcastSessionsUpdate();
-
-    let assistantReply = '';
-    const postMessage = (msg: ExtensionMessage): void => {
-        if (msg.type === 'streamDelta' && mode !== 'plan') {
-            assistantReply += msg.delta;
-        }
-        if (msg.type === 'planReady') {
-            assistantReply = renderPlanForChat(msg.plan);
-        }
-        if (msg.type === 'streamEnd' && assistantReply) {
-            sessionManager.appendMessage({
-                role: 'assistant',
-                content: assistantReply,
-                timestamp: Date.now(),
-            });
-            broadcastSessionsUpdate();
-        }
-        if (msg.type === 'planReady' && assistantReply) {
-            sessionManager.appendMessage({
-                role: 'assistant',
-                content: assistantReply,
-                timestamp: Date.now(),
-            });
-            broadcastSessionsUpdate();
-        }
-        if (msg.type === 'streamError') {
-            assistantReply = '';
-        }
-
-        adapter.postMessage(msg);
-    };
-
-    if (!request.prompt.trim()) {
-        stream.markdown(
-            'Punni is ready. Try `@punni /ask`, `@punni /plan`, or `@punni /agent` followed by your request.'
-        );
-        return;
-    }
-
-    try {
-        switch (mode) {
-            case 'ask':
-                await runAskMode({
-                    query: request.prompt,
-                    messageId,
-                    signal: abortSignal,
-                    provider,
-                    retriever: retrieverRef,
-                    channels: ch,
-                    settings,
-                    postMessage,
-                });
-                break;
-
-            case 'plan':
-                stream.progress('Generating plan…');
-                await runPlanMode({
-                    query: request.prompt,
-                    messageId,
-                    signal: abortSignal,
-                    provider,
-                    retriever: retrieverRef,
-                    channels: ch,
-                    settings,
-                    postMessage,
-                });
-                break;
-
-            case 'agent': {
-                if (!activeWorkspaceRoot) {
-                    stream.markdown('Agent mode requires an open workspace.');
-                    return;
-                }
-
-                const permissions = new PermissionManager(
-                    context.workspaceState,
-                    ch,
-                    async (req) => {
-                        if (settings.agent.defaultPermission === 'allow') return 'allow-session';
-                        if (settings.agent.defaultPermission === 'deny') return 'deny';
-                        return askChatViewToolPermission(req.toolName, req.args, stream);
-                    }
-                );
-                const sandbox = new Sandbox(activeWorkspaceRoot);
-                const toolRuntime = new ToolRuntime({
-                    sandbox,
-                    permissions,
-                    channels: ch,
-                    workspaceRoot: activeWorkspaceRoot,
-                    retriever: retrieverRef,
-                    settings,
-                    onToolStart: (call) => stream.progress(`Running ${call.name}…`),
-                    onToolEnd: (result) => {
-                        stream.progress(`${result.toolName}: ${result.isError ? 'error' : 'ok'}`);
-                    },
-                });
-
-                await runAgentMode({
-                    query: request.prompt,
-                    messageId,
-                    signal: abortSignal,
-                    provider,
-                    retriever: retrieverRef,
-                    channels: ch,
-                    settings,
-                    toolRuntime,
-                    postMessage,
-                });
-                break;
-            }
-        }
-
-        await adapter.completion;
-    } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!token.isCancellationRequested) {
-            stream.markdown(`\n\nError: ${message}`);
-        }
-    }
-}
-
 function openLegacyChat(context: vscode.ExtensionContext): void {
     if (chatPanel) {
         chatPanel.reveal();
@@ -1180,12 +831,43 @@ function openLegacyChat(context: vscode.ExtensionContext): void {
     });
 
     const iconUri = chatPanel.webview.asWebviewUri(
-        vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.png')
+        vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'icon.svg')
     );
+    const agentIconUris = {
+        support: chatPanel.webview
+            .asWebviewUri(
+                vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'support.svg')
+            )
+            .toString(),
+        explore: chatPanel.webview
+            .asWebviewUri(
+                vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'explore.svg')
+            )
+            .toString(),
+        analyze: chatPanel.webview
+            .asWebviewUri(
+                vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'analyze.svg')
+            )
+            .toString(),
+        architecture: chatPanel.webview
+            .asWebviewUri(
+                vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'architecture.svg')
+            )
+            .toString(),
+        plan: chatPanel.webview
+            .asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'plan.svg'))
+            .toString(),
+        coding: chatPanel.webview
+            .asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'coding.svg'))
+            .toString(),
+        test: chatPanel.webview
+            .asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'test.svg'))
+            .toString(),
+    };
 
-    chatPanel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'icon.png');
+    chatPanel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'icons', 'icon.svg');
 
-    chatPanel.webview.html = chatWebviewHtml(iconUri.toString());
+    chatPanel.webview.html = chatWebviewHtml(iconUri.toString(), agentIconUris);
 
     assistantBuffer = '';
 
@@ -1999,14 +1681,17 @@ async function safeListOllamaModelNames(
 
 // ── Webview HTML ──────────────────────────────────────────────────────────────
 
-function chatWebviewHtml(iconUri: string = ''): string {
+function chatWebviewHtml(iconUri: string = '', agentIconUris: Record<string, string> = {}): string {
     return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Punni</title>
-<script>const PUNNI_ICON_URI = ${JSON.stringify(iconUri)};</script>
+<script>
+  const PUNNI_ICON_URI = ${JSON.stringify(iconUri)};
+  const PUNNI_AGENT_ICON_URIS = ${JSON.stringify(agentIconUris)};
+</script>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -2021,30 +1706,100 @@ function chatWebviewHtml(iconUri: string = ''): string {
     overflow:    hidden;
   }
 
-  /* ── Mode bar (bottom) ── */
-  #mode-bar {
-    display:     flex;
-    gap:         6px;
-    padding:     5px 10px;
-    border-top:  1px solid var(--vscode-panel-border);
-    background:  var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
-    flex-shrink: 0;
-    align-items: center;
+  /* ── Input container (shared border, Copilot-style) ── */
+  #input-container {
+    flex-shrink:   0;
+    background:    var(--vscode-input-background);
+    border:        1px solid var(--vscode-input-border, var(--vscode-panel-border));
+    border-radius: 6px;
+    margin:        0 8px 10px;
+    transition:    border-color 0.1s;
   }
 
-  #mode-select {
-    flex:         1;
-    background:   var(--vscode-input-background);
-    color:        var(--vscode-input-foreground);
-    border:       1px solid var(--vscode-input-border, var(--vscode-panel-border));
-    border-radius: 3px;
-    padding:      4px 6px;
-    font-family:  inherit;
-    font-size:    12px;
+  #input-container.focused {
+    border-color: var(--vscode-focusBorder);
     outline:      none;
-    cursor:       pointer;
   }
-  #mode-select:focus { border-color: var(--vscode-focusBorder); }
+
+  /* ── Mode dropdown button ── */
+  #mode-dropdown-wrapper {
+    position: relative;
+  }
+
+  #mode-btn {
+    display:     flex;
+    align-items: center;
+    gap:         5px;
+    padding:     3px 8px;
+    background:  transparent;
+    color:       var(--vscode-foreground);
+    border:      none;
+    border-radius: 3px;
+    cursor:      pointer;
+    font-size:   12px;
+    font-family: inherit;
+    opacity:     0.75;
+    white-space: nowrap;
+  }
+
+  #mode-btn:hover {
+    background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,0.12));
+    opacity:    1;
+  }
+
+  .mode-chevron {
+    opacity:    0.6;
+    flex-shrink: 0;
+  }
+
+  /* ── Mode popup ── */
+  #mode-popup {
+    position:   absolute;
+    bottom:     calc(100% + 4px);
+    left:       0;
+    background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+    border:     1px solid var(--vscode-input-border, var(--vscode-panel-border));
+    border-radius: 4px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.28);
+    min-width:  140px;
+    z-index:    100;
+    overflow:   hidden;
+  }
+
+  #mode-popup.hidden { display: none; }
+
+  .mode-option {
+    display:     flex;
+    align-items: center;
+    gap:         8px;
+    width:       100%;
+    padding:     7px 12px;
+    background:  transparent;
+    color:       var(--vscode-foreground);
+    border:      none;
+    cursor:      pointer;
+    font-size:   12px;
+    font-family: inherit;
+    text-align:  left;
+  }
+
+  .mode-option:hover {
+    background: var(--vscode-list-hoverBackground);
+  }
+
+  .mode-option.active {
+    color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  }
+
+  .mode-option .mode-check {
+    width:    14px;
+    flex-shrink: 0;
+    opacity:  0;
+  }
+
+  .mode-option.active .mode-check {
+    opacity: 1;
+  }
 
   #ollama-banner {
     display:     none;
@@ -2138,23 +1893,147 @@ function chatWebviewHtml(iconUri: string = ''): string {
     gap:         8px;
   }
 
+  .assistant-avatar-col {
+    display:        flex;
+    flex-direction: column;
+    align-items:    center;
+    gap:            4px;
+    flex-shrink:    0;
+    margin-top:     4px;
+  }
+
   .assistant-icon {
     flex-shrink:     0;
     width:           30px;
     height:          30px;
-    margin-top:      4px;
     border-radius:   50%;
-    background:      #99FFCC;
+    background:      #99FF99;
     display:         flex;
     align-items:     center;
-    justify-content: center;
+    justify-content: flex-start;
+    gap:             0;
+    padding:         0;
     overflow:        hidden;
+    position:        relative;
+    transition:
+      width 0.48s ease,
+      border-radius 0.48s ease,
+      padding 0.48s ease,
+      gap 0.48s ease,
+      background-color 0.24s ease;
   }
 
   .assistant-icon svg,
   .assistant-icon img {
     width:  24px;
     height: 24px;
+  }
+
+  .assistant-avatar {
+    width:        24px;
+    height:       24px;
+    margin-left:  3px;
+    flex-shrink:  0;
+    opacity:      1;
+    transition:   opacity 0.3s ease;
+  }
+
+  .assistant-role-caption {
+    display:       none;
+    align-items:   center;
+    gap:           5px;
+    padding-right: 8px;
+    white-space:   nowrap;
+    color:         #1f2a1f;
+    font-size:     11px;
+    font-weight:   600;
+    letter-spacing: 0.01em;
+  }
+
+  .assistant-role-caption img {
+    width:        14px;
+    height:       14px;
+    flex-shrink:  0;
+    filter:       drop-shadow(0 0 0 rgba(255,255,255,0));
+  }
+
+  @keyframes punniShimmer {
+    0% { filter: brightness(0.82); opacity: 0.7; }
+    50% { filter: brightness(1.08); opacity: 1; }
+    100% { filter: brightness(0.82); opacity: 0.7; }
+  }
+
+  .assistant-role-caption.shimmer,
+  .assistant-role-caption.shimmer img {
+    animation: punniShimmer 1.2s ease-in-out infinite;
+  }
+
+  .assistant-thinking-dots {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    margin-left: 2px;
+  }
+
+  .assistant-thinking-dots span {
+    width:         2.5px;
+    height:        2.5px;
+    border-radius: 50%;
+    background:    rgba(34, 51, 46, 0.72);
+    animation:     typingBounce 2.1s ease-in-out infinite;
+  }
+
+  .assistant-thinking-dots span:nth-child(2) { animation-delay: 0.28s; }
+  .assistant-thinking-dots span:nth-child(3) { animation-delay: 0.56s; }
+
+  .message.assistant.thinking .assistant-icon {
+    width:         170px;
+    border-radius: 999px;
+    padding:       0 8px 0 4px;
+    gap:           6px;
+    justify-content: flex-start;
+  }
+
+  .message.assistant.thinking .assistant-role-caption {
+    display: inline-flex;
+  }
+
+  .message.assistant.thinking .assistant-thinking-dots {
+    display: inline-flex;
+  }
+
+  .message.assistant.resolved .assistant-icon {
+    width:         30px;
+    border-radius: 50%;
+    padding:       0;
+    gap:           0;
+  }
+
+  .message.assistant.resolved .assistant-role-caption {
+    display: inline-flex;
+    opacity: 0;
+    transform: translateX(-4px);
+    transition: opacity 0.32s ease, transform 0.32s ease;
+  }
+
+  .assistant-agent-badge {
+    display:        none;
+    align-items:    center;
+    gap:            4px;
+    font-size:      10px;
+    opacity:        0.8;
+    color:          var(--vscode-descriptionForeground, var(--vscode-foreground));
+    white-space:    nowrap;
+  }
+
+  .assistant-agent-badge img {
+    width: 11px;
+    height: 11px;
+    opacity: 0.85;
+  }
+
+  .assistant-agent-badge.visible {
+    display: inline-flex;
   }
 
   .message.assistant .bubble {
@@ -2167,26 +2046,11 @@ function chatWebviewHtml(iconUri: string = ''): string {
     min-width:     40px;
   }
 
+  .message.assistant.thinking .bubble {
+    display: none;
+  }
+
   @keyframes blink { 50% { opacity: 0; } }
-
-  .typing-dots {
-    display:     inline-flex;
-    align-items: center;
-    gap:         4px;
-    padding:     2px 0;
-  }
-
-  .typing-dots span {
-    width:         6px;
-    height:        6px;
-    border-radius: 50%;
-    background:    var(--vscode-foreground);
-    opacity:       0.4;
-    animation:     typingBounce 1.2s ease-in-out infinite;
-  }
-
-  .typing-dots span:nth-child(2) { animation-delay: 0.2s; }
-  .typing-dots span:nth-child(3) { animation-delay: 0.4s; }
 
   @keyframes typingBounce {
     0%, 60%, 100% { opacity: 0.4; transform: translateY(0); }
@@ -2218,19 +2082,12 @@ function chatWebviewHtml(iconUri: string = ''): string {
 
   .citation-btn:hover { text-decoration: underline; }
 
-  /* ── Input wrapper (attachment strip + input row) ── */
-  #input-wrapper {
-    flex-shrink: 0;
-    background:  var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
-    border-top:  1px solid var(--vscode-panel-border);
-  }
-
   /* ── Attachment strip ── */
   #attachment-strip {
-    display:     flex;
-    flex-wrap:   wrap;
-    gap:         6px;
-    padding:     6px 10px 0;
+    display:  flex;
+    flex-wrap: wrap;
+    gap:      6px;
+    padding:  6px 10px 0;
   }
 
   #attachment-strip.hidden { display: none; }
@@ -2287,25 +2144,33 @@ function chatWebviewHtml(iconUri: string = ''): string {
 
   .attach-remove:hover { opacity: 1; }
 
-  /* ── Input area ── */
+  /* ── Input footer (mode + spacer + action buttons) ── */
+  #input-footer {
+    display:     flex;
+    align-items: center;
+    gap:         2px;
+    padding:     4px 6px;
+  }
+
+  /* ── Input area (prompt row) ── */
   #input-area {
-    display:        flex;
-    gap:            6px;
-    padding:        8px 10px;
-    align-items:    flex-end;
+    display:     flex;
+    gap:         6px;
+    padding:     6px 10px 0;
+    align-items: flex-end;
   }
 
   #attach-btn {
     padding:       0;
     border-radius: 3px;
-    border:        1px solid var(--vscode-input-border, var(--vscode-panel-border));
+    border:        none;
     background:    transparent;
     color:         var(--vscode-foreground);
     cursor:        pointer;
     font-size:     18px;
     line-height:   1;
-    height:        36px;
-    width:         36px;
+    height:        30px;
+    width:         30px;
     flex-shrink:   0;
     display:       flex;
     align-items:   center;
@@ -2313,26 +2178,26 @@ function chatWebviewHtml(iconUri: string = ''): string {
     opacity:       0.7;
   }
 
-  #attach-btn:hover { opacity: 1; border-color: var(--vscode-focusBorder); }
+  #attach-btn:hover { opacity: 1; }
   #attach-btn:disabled { opacity: 0.3; cursor: default; }
 
   #prompt {
     flex:           1;
     resize:         none;
-    background:     var(--vscode-input-background);
+    background:     transparent;
     color:          var(--vscode-input-foreground);
-    border:         1px solid var(--vscode-input-border, var(--vscode-panel-border));
-    border-radius:  3px;
-    padding:        6px 8px;
+    border:         none;
+    border-radius:  0;
+    padding:        4px 0;
     font-family:    inherit;
     font-size:      inherit;
-    min-height:     36px;
+    min-height:     28px;
     max-height:     160px;
     overflow-y:     auto;
     outline:        none;
   }
 
-  #prompt:focus { border-color: var(--vscode-focusBorder); }
+  #prompt:focus { outline: none; }
 
   #send-btn, #cancel-btn {
     padding:        0;
@@ -2341,8 +2206,8 @@ function chatWebviewHtml(iconUri: string = ''): string {
     cursor:         pointer;
     font-size:      13px;
     font-family:    inherit;
-    height:         36px;
-    width:          36px;
+    height:         30px;
+    width:          30px;
     flex-shrink:    0;
     display:        flex;
     align-items:    center;
@@ -2358,13 +2223,12 @@ function chatWebviewHtml(iconUri: string = ''): string {
   #send-btn:disabled { opacity: 0.5; cursor: default; }
 
   #cancel-btn {
-    background: var(--vscode-button-secondaryBackground, transparent);
-    color:      var(--vscode-button-secondaryForeground, var(--vscode-foreground));
-    border:     1px solid var(--vscode-button-secondaryBorder, var(--vscode-panel-border));
+    background: transparent;
+    color:      var(--vscode-foreground);
     display:    none;
   }
 
-  #cancel-btn.visible { display: block; }
+  #cancel-btn.visible { display: flex; }
   #cancel-btn:hover { opacity: 0.85; }
 
   /* ── ToolCard ── */
@@ -2699,22 +2563,42 @@ function chatWebviewHtml(iconUri: string = ''): string {
 <!-- Messages -->
 <div id="messages"></div>
 
-<!-- Mode switcher -->
-<div id="mode-bar">
-  <select id="mode-select">
-    <option value="ask">Ask</option>
-    <option value="agent">Agent</option>
-    <option value="plan">Plan</option>
-    <option value="loopAgent">Loop</option>
-  </select>
-</div>
-
-<!-- Input wrapper: attachment strip + input row -->
-<div id="input-wrapper">
+<!-- Input container: shared border, attachment strip + textarea + footer -->
+<div id="input-container">
   <div id="attachment-strip" class="hidden"></div>
   <div id="input-area">
-    <button id="attach-btn" title="Attach file (+)">+</button>
     <textarea id="prompt" rows="1" placeholder="Ask about your codebase…"></textarea>
+  </div>
+  <div id="input-footer">
+    <!-- Mode dropdown -->
+    <div id="mode-dropdown-wrapper">
+      <button id="mode-btn" type="button" title="Switch chat mode">
+        <span id="mode-btn-label">Ask</span>
+        <svg class="mode-chevron" width="8" height="5" viewBox="0 0 8 5" fill="currentColor" aria-hidden="true">
+          <path d="M0 0l4 5 4-5H0z"/>
+        </svg>
+      </button>
+      <div id="mode-popup" class="hidden" role="menu">
+        <button class="mode-option active" data-mode="ask" role="menuitem">
+          <svg class="mode-check" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M1 6l3.5 3.5L11 2"/></svg>
+          Ask
+        </button>
+        <button class="mode-option" data-mode="agent" role="menuitem">
+          <svg class="mode-check" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M1 6l3.5 3.5L11 2"/></svg>
+          Agent
+        </button>
+        <button class="mode-option" data-mode="plan" role="menuitem">
+          <svg class="mode-check" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M1 6l3.5 3.5L11 2"/></svg>
+          Plan
+        </button>
+        <button class="mode-option" data-mode="loopAgent" role="menuitem">
+          <svg class="mode-check" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M1 6l3.5 3.5L11 2"/></svg>
+          Loop Agent
+        </button>
+      </div>
+    </div>
+    <div style="flex:1"></div>
+    <button id="attach-btn" title="Attach file (+)">+</button>
     <button id="cancel-btn" title="Stop">
       <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2" y="2" width="10" height="10" rx="1"/></svg>
     </button>
@@ -2733,24 +2617,77 @@ function chatWebviewHtml(iconUri: string = ''): string {
   const attachBtn       = document.getElementById('attach-btn');
   const attachStrip     = document.getElementById('attachment-strip');
   const banner          = document.getElementById('ollama-banner');
+  const inputContainer  = document.getElementById('input-container');
 
   // ── State ──────────────────────────────────────────────────────────────────
 
   let streaming       = false;
   let currentBubble   = null;   // DOM element currently receiving deltas
+  let currentAgentRole = 'assistant';
   let ollamaOk        = true;   // tracks last known Ollama status
   // Map of attachment id → { name, kind, thumbnailDataUrl? }
   const attachments   = new Map();
   const MAX_IMAGES    = 5;
 
+  const ROLE_VIEW = {
+    assistant: { color: '#99FF99', icon: PUNNI_AGENT_ICON_URIS.support || '', title: 'Punni', badge: 'Assistant' },
+    explorer:  { color: '#FFCC33', icon: PUNNI_AGENT_ICON_URIS.explore || '', title: 'Punni Explorer', badge: 'Explorer' },
+    analyst:   { color: '#6666FF', icon: PUNNI_AGENT_ICON_URIS.analyze || '', title: 'Punni Analyst', badge: 'Analyst' },
+    architect: { color: '#999933', icon: PUNNI_AGENT_ICON_URIS.architecture || '', title: 'Punni Architect', badge: 'Architect' },
+    planner:   { color: '#33CCFF', icon: PUNNI_AGENT_ICON_URIS.plan || '', title: 'Punni Planner', badge: 'Planner' },
+    coder:     { color: '#6699CC', icon: PUNNI_AGENT_ICON_URIS.coding || '', title: 'Punni Coder', badge: 'Coder' },
+    tester:    { color: '#FF99CC', icon: PUNNI_AGENT_ICON_URIS.test || '', title: 'Punni Tester', badge: 'Tester' },
+  };
+
   document.getElementById('banner-settings-btn').addEventListener('click', () => {
     vscode.postMessage({ type: 'openSettings' });
   });
 
-  // ── Mode switcher ──────────────────────────────────────────────────────────
+  // ── Shared-border focus tracking ───────────────────────────────────────────
 
-  document.getElementById('mode-select').addEventListener('change', e => {
-    vscode.postMessage({ type: 'setMode', mode: e.target.value });
+  inputContainer.addEventListener('focusin', () => {
+    inputContainer.classList.add('focused');
+  });
+  inputContainer.addEventListener('focusout', e => {
+    if (!inputContainer.contains(e.relatedTarget)) {
+      inputContainer.classList.remove('focused');
+    }
+  });
+
+  // ── Mode dropdown ──────────────────────────────────────────────────────────
+
+  let currentMode = 'ask';
+  const modeBtn   = document.getElementById('mode-btn');
+  const modePopup = document.getElementById('mode-popup');
+  const modeBtnLabel = document.getElementById('mode-btn-label');
+
+  const MODE_LABELS = { ask: 'Ask', agent: 'Agent', plan: 'Plan', loopAgent: 'Loop Agent' };
+
+  function setMode(mode) {
+    currentMode = mode;
+    modeBtnLabel.textContent = MODE_LABELS[mode] ?? mode;
+    modePopup.querySelectorAll('.mode-option').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.mode === mode);
+    });
+  }
+
+  modeBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    modePopup.classList.toggle('hidden');
+  });
+
+  modePopup.addEventListener('click', e => {
+    const opt = e.target.closest('.mode-option');
+    if (!opt) return;
+    const mode = opt.dataset.mode;
+    setMode(mode);
+    modePopup.classList.add('hidden');
+    vscode.postMessage({ type: 'setMode', mode });
+  });
+
+  // Close popup when clicking outside.
+  document.addEventListener('click', () => {
+    modePopup.classList.add('hidden');
   });
 
   // ── Input handling ─────────────────────────────────────────────────────────
@@ -2899,13 +2836,9 @@ function chatWebviewHtml(iconUri: string = ''): string {
     sendBtn.disabled = true;
     cancelBtn.classList.add('visible');
 
-    currentBubble = appendAssistantBubble();
+    currentBubble = appendAssistantBubble(currentAgentRole);
     currentBubble.classList.add('streaming');
-
-    const dots = document.createElement('div');
-    dots.className = 'typing-dots';
-    dots.innerHTML = '<span></span><span></span><span></span>';
-    currentBubble.appendChild(dots);
+    setAgentWorkingState(currentBubble, currentAgentRole, true);
   }
 
   function endStream() {
@@ -2913,10 +2846,16 @@ function chatWebviewHtml(iconUri: string = ''): string {
     sendBtn.disabled = false;
     cancelBtn.classList.remove('visible');
     if (currentBubble) {
-      const dots      = currentBubble.querySelector('.typing-dots');
+      const wrapper   = currentBubble.closest('.message.assistant');
+      const iconDots  = wrapper?.querySelector('.assistant-thinking-dots');
+      if (wrapper) {
+        wrapper.classList.remove('thinking');
+        wrapper.classList.add('resolved');
+      }
       const vlmStatus = currentBubble.querySelector('.vlm-status');
-      if (dots)      dots.remove();
+      if (iconDots)  iconDots.remove();
       if (vlmStatus) vlmStatus.remove();
+      syncAgentBadge(wrapper, currentAgentRole);
       currentBubble.classList.remove('streaming');
       currentBubble = null;
     }
@@ -2966,27 +2905,127 @@ function chatWebviewHtml(iconUri: string = ''): string {
     return el;
   }
 
-  function appendAssistantBubble() {
+  function appendAssistantBubble(role = 'assistant') {
     const wrapper = document.createElement('div');
     wrapper.className = 'message assistant';
+    wrapper.dataset.agentRole = role;
+
+    const avatarCol = document.createElement('div');
+    avatarCol.className = 'assistant-avatar-col';
 
     const icon = document.createElement('div');
     icon.className = 'assistant-icon';
+
     if (PUNNI_ICON_URI) {
       const img = document.createElement('img');
       img.src = PUNNI_ICON_URI;
       img.alt = 'Punni';
+      img.className = 'assistant-avatar';
       icon.appendChild(img);
     }
-    wrapper.appendChild(icon);
+
+    const caption = document.createElement('div');
+    caption.className = 'assistant-role-caption shimmer';
+    icon.appendChild(caption);
+
+    const badge = document.createElement('div');
+    badge.className = 'assistant-agent-badge';
+
+    avatarCol.appendChild(icon);
+    avatarCol.appendChild(badge);
+    wrapper.appendChild(avatarCol);
 
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
     wrapper.appendChild(bubble);
 
     messagesEl.appendChild(wrapper);
+    applyAgentVisual(wrapper, role);
     scrollBottom();
     return bubble;
+  }
+
+  function applyAgentVisual(wrapper, role) {
+    const meta = ROLE_VIEW[role] || ROLE_VIEW.assistant;
+    wrapper.dataset.agentRole = role;
+
+    const icon = wrapper.querySelector('.assistant-icon');
+    if (icon) {
+      icon.style.backgroundColor = meta.color;
+    }
+
+    const caption = wrapper.querySelector('.assistant-role-caption');
+    if (caption) {
+      caption.innerHTML = '';
+      if (meta.icon) {
+        const iconImg = document.createElement('img');
+        iconImg.src = meta.icon;
+        iconImg.alt = meta.title;
+        caption.appendChild(iconImg);
+      }
+      const text = document.createElement('span');
+      text.textContent = meta.title;
+      caption.appendChild(text);
+    }
+
+    syncAgentBadge(wrapper, role);
+  }
+
+  function syncAgentBadge(wrapper, role) {
+    if (!wrapper) return;
+    const meta = ROLE_VIEW[role] || ROLE_VIEW.assistant;
+    const badge = wrapper.querySelector('.assistant-agent-badge');
+    if (!badge) return;
+
+    badge.innerHTML = '';
+    if (meta.icon) {
+      const img = document.createElement('img');
+      img.src = meta.icon;
+      img.alt = meta.badge;
+      badge.appendChild(img);
+    }
+    const txt = document.createElement('span');
+    txt.textContent = meta.badge;
+    badge.appendChild(txt);
+    badge.classList.toggle('visible', wrapper.classList.contains('resolved'));
+  }
+
+  function setAgentWorkingState(bubbleEl, role, working) {
+    if (!bubbleEl) return;
+    const wrapper = bubbleEl.closest('.message.assistant');
+    if (!wrapper) return;
+
+    applyAgentVisual(wrapper, role);
+    currentAgentRole = role;
+
+    wrapper.classList.toggle('thinking', working);
+    if (working) {
+      wrapper.classList.remove('resolved');
+    }
+
+    const caption = wrapper.querySelector('.assistant-role-caption');
+    if (caption) {
+      caption.classList.toggle('shimmer', working);
+    }
+
+    const badge = wrapper.querySelector('.assistant-agent-badge');
+    if (badge) {
+      badge.classList.toggle('visible', !working && wrapper.classList.contains('resolved'));
+    }
+
+    const icon = wrapper.querySelector('.assistant-icon');
+    if (!icon) return;
+
+    const dots = icon.querySelector('.assistant-thinking-dots');
+    if (working && !dots) {
+      const d = document.createElement('div');
+      d.className = 'assistant-thinking-dots';
+      d.innerHTML = '<span></span><span></span><span></span>';
+      icon.appendChild(d);
+    }
+    if (!working && dots) {
+      dots.remove();
+    }
   }
 
   function appendCitations(citations) {
@@ -3280,8 +3319,10 @@ function chatWebviewHtml(iconUri: string = ''): string {
     switch (data.type) {
       case 'streamDelta':
         if (currentBubble) {
-          const dots = currentBubble.querySelector('.typing-dots');
-          if (dots) { dots.remove(); currentBubble.textContent = ''; }
+          const wrapper = currentBubble.closest('.message.assistant');
+          if (wrapper?.classList.contains('thinking')) {
+            setAgentWorkingState(currentBubble, currentAgentRole, false);
+          }
           currentBubble.textContent += data.delta;
           scrollBottom();
         }
@@ -3298,14 +3339,14 @@ function chatWebviewHtml(iconUri: string = ''): string {
         break;
 
       case 'modeChanged': {
-        const sel = document.getElementById('mode-select');
-        if (sel) sel.value = data.mode;
+        setMode(data.mode);
         break;
       }
 
       case 'clearHistory':
         messagesEl.innerHTML = '';
         toolCards.clear();
+        currentAgentRole = 'assistant';
         break;
 
       case 'toolPermissionRequest':
@@ -3320,9 +3361,43 @@ function chatWebviewHtml(iconUri: string = ''): string {
       case 'toolResult':
         updateToolCard(data.requestId, data.content, data.isError);
         // Re-open a new streaming bubble for the next LLM turn.
-        currentBubble = appendAssistantBubble();
+        currentBubble = appendAssistantBubble(currentAgentRole);
         currentBubble.classList.add('streaming');
+        setAgentWorkingState(currentBubble, currentAgentRole, true);
         break;
+
+      case 'agentStatus': {
+        if (data.phase === 'start') {
+          currentAgentRole = data.role;
+          if (!currentBubble) {
+            currentBubble = appendAssistantBubble(currentAgentRole);
+            currentBubble.classList.add('streaming');
+          }
+
+          if (currentBubble.textContent && currentBubble.textContent.trim().length > 0) {
+            const prev = currentBubble;
+            const prevWrapper = prev.closest('.message.assistant');
+            if (prevWrapper) {
+              prevWrapper.classList.remove('thinking');
+              prevWrapper.classList.add('resolved');
+              syncAgentBadge(prevWrapper, prevWrapper.dataset.agentRole || 'assistant');
+            }
+            currentBubble = appendAssistantBubble(currentAgentRole);
+            currentBubble.classList.add('streaming');
+          }
+
+          setAgentWorkingState(currentBubble, currentAgentRole, true);
+        } else if (data.phase === 'finish' && currentBubble) {
+          setAgentWorkingState(currentBubble, data.role, false);
+          const wrapper = currentBubble.closest('.message.assistant');
+          if (wrapper) {
+            wrapper.classList.remove('thinking');
+            wrapper.classList.add('resolved');
+            syncAgentBadge(wrapper, data.role);
+          }
+        }
+        break;
+      }
 
       case 'agentPaused': {
         if (currentBubble) {
@@ -3428,6 +3503,7 @@ function chatWebviewHtml(iconUri: string = ''): string {
         messagesEl.innerHTML = '';
         toolCards.clear();
         currentBubble    = null;
+        currentAgentRole = 'assistant';
         streaming        = false;
         sendBtn.disabled = false;
         cancelBtn.classList.remove('visible');
@@ -3438,14 +3514,18 @@ function chatWebviewHtml(iconUri: string = ''): string {
           if (msg.role === 'user') {
             appendUserMessage(msg.content);
           } else if (msg.role === 'assistant') {
-            const bubble = appendAssistantBubble();
+            const bubble = appendAssistantBubble('assistant');
             bubble.textContent = msg.content;
+            const wrapper = bubble.closest('.message.assistant');
+            if (wrapper) {
+              wrapper.classList.add('resolved');
+              syncAgentBadge(wrapper, 'assistant');
+            }
           } else if (msg.role === 'error') {
             appendErrorBubble(msg.content);
           }
         }
-        const sel = document.getElementById('mode-select');
-        if (sel) sel.value = data.session.mode;
+        setMode(data.session.mode ?? 'ask');
         break;
       }
     }

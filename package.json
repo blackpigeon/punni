@@ -31,48 +31,15 @@
     ],
     "main": "./out/extension.js",
     "activationEvents": [
-        "onStartupFinished",
-        "onChatParticipant:blackpigeon.punni.chat"
+        "onStartupFinished"
     ],
     "contributes": {
-        "chatParticipants": [
-            {
-                "id": "blackpigeon.punni.chat",
-                "name": "punni",
-                "fullName": "Punni",
-                "description": "Local-first coding assistant with Ask, Plan, and Agent modes.",
-                "isSticky": true,
-                "commands": [
-                    {
-                        "name": "ask",
-                        "description": "Answer questions about the current codebase."
-                    },
-                    {
-                        "name": "plan",
-                        "description": "Draft an implementation plan using codebase context."
-                    },
-                    {
-                        "name": "agent",
-                        "description": "Run tool-using agent mode with automatic permission policy."
-                    }
-                ]
-            }
-        ],
-        "icons": {
-            "punni-logo": {
-                "description": "Punni logo",
-                "default": {
-                    "fontPath": "./media/punni-icons.woff2",
-                    "fontCharacter": "\\E001"
-                }
-            }
-        },
         "viewsContainers": {
             "activitybar": [
                 {
                     "id": "punni",
                     "title": "Punni",
-                    "icon": "media/icon.svg"
+                    "icon": "media/icons/icon_mono.svg"
                 }
             ]
         },
@@ -82,14 +49,30 @@
                     "type": "webview",
                     "id": "punni.sidebar",
                     "name": "Punni",
-                    "icon": "media/icon.svg"
+                    "icon": "media/icons/icon_mono.svg"
                 }
             ]
+        },
+        "icons": {
+            "punni-logo-dark": {
+                "description": "Punni status bar icon for dark themes",
+                "default": {
+                    "fontPath": "media/punni-icons.woff2",
+                    "fontCharacter": "\\E001"
+                }
+            },
+            "punni-logo-light": {
+                "description": "Punni status bar icon for light themes",
+                "default": {
+                    "fontPath": "media/punni-icons.woff2",
+                    "fontCharacter": "\\E002"
+                }
+            }
         },
         "commands": [
             {
                 "command": "punni.openChat",
-                "title": "Punni: Open Chat View"
+                "title": "Punni: Open Chat"
             },
             {
                 "command": "punni.openLegacyChat",
@@ -141,7 +124,7 @@
             "properties": {
                 "punni.ollama.url": {
                     "type": "string",
-                    "default": "http://localhost:11434",
+                    "default": "http://127.0.0.1:11434",
                     "description": "Base URL of the Ollama HTTP API."
                 },
                 "punni.ollama.chatModel": {
@@ -156,7 +139,7 @@
                 },
                 "punni.ollama.requestTimeoutMs": {
                     "type": "number",
-                    "default": 120000,
+                    "default": 600000,
                     "description": "Request timeout for Ollama calls (ms)."
                 },
                 "punni.ollama.keepAliveSec": {

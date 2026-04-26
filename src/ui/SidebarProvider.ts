@@ -6,10 +6,17 @@ import type { SessionData } from './rpc.js';
 export type SidebarInMessage =
     | { type: 'sidebarReady' }
     | { type: 'newSession' }
-    | { type: 'switchSession';  sessionId: string }
-    | { type: 'deleteSession';  sessionId: string }
-    | { type: 'renameSession';  sessionId: string; name: string }
-    | { type: 'sidebarSettingsSave'; ollamaUrl: string; chatModel: string; embeddingModel: string; qdrantUrl: string; qdrantApiKey: string }
+    | { type: 'switchSession'; sessionId: string }
+    | { type: 'deleteSession'; sessionId: string }
+    | { type: 'renameSession'; sessionId: string; name: string }
+    | {
+          type: 'sidebarSettingsSave';
+          ollamaUrl: string;
+          chatModel: string;
+          embeddingModel: string;
+          qdrantUrl: string;
+          qdrantApiKey: string;
+      }
     | { type: 'sidebarTestOllama'; url: string }
     | { type: 'sidebarRefreshOllamaModels'; url: string }
     | { type: 'sidebarTestQdrant'; url: string };
@@ -17,22 +24,22 @@ export type SidebarInMessage =
 // ── Messages: extension → sidebar webview ─────────────────────────────────────
 
 export type SidebarOutMessage =
-    | { type: 'sessionsUpdated';   sessions: SessionData[]; activeSessionId: string }
+    | { type: 'sessionsUpdated'; sessions: SessionData[]; activeSessionId: string }
     | { type: 'indexStatsUpdated'; storeId: string; chunks: number; files: number; state: string }
     | { type: 'sidebarSaveResult'; ok: boolean; message?: string }
     | { type: 'sidebarTestResult'; target: 'ollama' | 'qdrant'; ok: boolean; message: string }
-  | {
-    type: 'settingsLoaded';
-    ollamaUrl: string;
-    chatModel: string;
-    embedModel: string;
-    qdrantUrl: string;
-    qdrantApiKey: string;
-    chatModels?: string[];
-    embedModels?: string[];
-  }
-  | { type: 'ollamaModelsLoaded'; chatModels: string[]; embedModels: string[] }
-    | { type: 'switchTab';         tab: 'sessions' | 'stats' | 'settings' };
+    | {
+          type: 'settingsLoaded';
+          ollamaUrl: string;
+          chatModel: string;
+          embedModel: string;
+          qdrantUrl: string;
+          qdrantApiKey: string;
+          chatModels?: string[];
+          embedModels?: string[];
+      }
+    | { type: 'ollamaModelsLoaded'; chatModels: string[]; embedModels: string[] }
+    | { type: 'switchTab'; tab: 'sessions' | 'stats' | 'settings' };
 
 // ── Provider ──────────────────────────────────────────────────────────────────
 
@@ -41,9 +48,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
     private view?: vscode.WebviewView;
 
-    constructor(
-        private readonly onMsg: (msg: SidebarInMessage) => void | Promise<void>,
-    ) {}
+    constructor(private readonly onMsg: (msg: SidebarInMessage) => void | Promise<void>) {}
 
     post(msg: SidebarOutMessage): void {
         void this.view?.webview.postMessage(msg);
@@ -52,21 +57,19 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     resolveWebviewView(
         webviewView: vscode.WebviewView,
         _ctx: vscode.WebviewViewResolveContext,
-        _token: vscode.CancellationToken,
+        _token: vscode.CancellationToken
     ): void {
         this.view = webviewView;
         webviewView.webview.options = { enableScripts: true };
         webviewView.webview.html = sidebarHtml();
-        webviewView.webview.onDidReceiveMessage(
-            (msg: SidebarInMessage) => void this.onMsg(msg),
-        );
+        webviewView.webview.onDidReceiveMessage((msg: SidebarInMessage) => void this.onMsg(msg));
     }
 }
 
 // ── HTML ──────────────────────────────────────────────────────────────────────
 
 function sidebarHtml(): string {
-    return /* html */`<!DOCTYPE html>
+    return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">

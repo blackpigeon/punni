@@ -44,8 +44,8 @@ export interface PunniSettings {
         writeProgressLog: boolean;
     };
     vlm: {
-        model:       string;
-        maxImages:   number;
+        model: string;
+        maxImages: number;
         pdfMaxPages: number;
     };
     ui: { streaming: boolean };
@@ -58,49 +58,49 @@ export function getSettings(): PunniSettings {
     const cfg = vscode.workspace.getConfiguration('punni');
     return {
         ollama: {
-            url:              cfg.get<string> ('ollama.url',              'http://localhost:11434'),
-            chatModel:        cfg.get<string> ('ollama.chatModel',        'llama3.1:8b-instruct-q4_K_M'),
-            embeddingModel:   cfg.get<string> ('ollama.embeddingModel',   'nomic-embed-text'),
-            requestTimeoutMs: cfg.get<number> ('ollama.requestTimeoutMs', 120_000),
-            keepAliveSec:     cfg.get<number> ('ollama.keepAliveSec',     600),
+            url: cfg.get<string>('ollama.url', 'http://127.0.0.1:11434'),
+            chatModel: cfg.get<string>('ollama.chatModel', 'llama3.1:8b-instruct-q4_K_M'),
+            embeddingModel: cfg.get<string>('ollama.embeddingModel', 'nomic-embed-text'),
+            requestTimeoutMs: cfg.get<number>('ollama.requestTimeoutMs', 600_000),
+            keepAliveSec: cfg.get<number>('ollama.keepAliveSec', 600),
         },
         qdrant: {
-            url:              cfg.get<string>                     ('qdrant.url',              ''),
-            apiKey:           cfg.get<string>                     ('qdrant.apiKey',           ''),
-            collectionPrefix: cfg.get<string>                     ('qdrant.collectionPrefix', 'punni'),
-            distance:         cfg.get<'Cosine' | 'Euclid' | 'Dot'>('qdrant.distance',         'Cosine'),
+            url: cfg.get<string>('qdrant.url', ''),
+            apiKey: cfg.get<string>('qdrant.apiKey', ''),
+            collectionPrefix: cfg.get<string>('qdrant.collectionPrefix', 'punni'),
+            distance: cfg.get<'Cosine' | 'Euclid' | 'Dot'>('qdrant.distance', 'Cosine'),
         },
         rag: {
-            chunkSize:        cfg.get<number>('rag.chunkSize',        1500),
-            chunkOverlap:     cfg.get<number>('rag.chunkOverlap',     150),
-            topK:             cfg.get<number>('rag.topK',             12),
-            topN:             cfg.get<number>('rag.topN',             6),
-            mmrLambda:        cfg.get<number>('rag.mmrLambda',        0.5),
+            chunkSize: cfg.get<number>('rag.chunkSize', 1500),
+            chunkOverlap: cfg.get<number>('rag.chunkOverlap', 150),
+            topK: cfg.get<number>('rag.topK', 12),
+            topN: cfg.get<number>('rag.topN', 6),
+            mmrLambda: cfg.get<number>('rag.mmrLambda', 0.5),
             maxContextTokens: cfg.get<number>('rag.maxContextTokens', 8000),
             fallback: {
-                maxChunks:    cfg.get<number>('rag.fallback.maxChunks', 20_000),
+                maxChunks: cfg.get<number>('rag.fallback.maxChunks', 20_000),
             },
         },
         indexer: {
-            debounceMs:      cfg.get<number>  ('indexer.debounceMs',      500),
-            maxConcurrency:  cfg.get<number>  ('indexer.maxConcurrency',  4),
-            extraIgnore:     cfg.get<string[]>('indexer.extraIgnore',     []),
+            debounceMs: cfg.get<number>('indexer.debounceMs', 500),
+            maxConcurrency: cfg.get<number>('indexer.maxConcurrency', 4),
+            extraIgnore: cfg.get<string[]>('indexer.extraIgnore', []),
         },
         agent: {
-            maxIterations:     cfg.get<number>              ('agent.maxIterations',     25),
+            maxIterations: cfg.get<number>('agent.maxIterations', 25),
             defaultPermission: cfg.get<'ask' | 'allow' | 'deny'>('agent.defaultPermission', 'ask'),
         },
         loopAgent: {
-            maxIterations:        cfg.get<number>  ('loopAgent.maxIterations',        200),
-            maxIterationsPerTask: cfg.get<number>  ('loopAgent.maxIterationsPerTask', 30),
-            allowedCommands:      cfg.get<string[]>('loopAgent.allowedCommands',      []),
-            deniedCommands:       cfg.get<string[]>('loopAgent.deniedCommands',       []),
-            continueOnFailure:    cfg.get<boolean> ('loopAgent.continueOnFailure',    false),
-            writeProgressLog:     cfg.get<boolean> ('loopAgent.writeProgressLog',     true),
+            maxIterations: cfg.get<number>('loopAgent.maxIterations', 200),
+            maxIterationsPerTask: cfg.get<number>('loopAgent.maxIterationsPerTask', 30),
+            allowedCommands: cfg.get<string[]>('loopAgent.allowedCommands', []),
+            deniedCommands: cfg.get<string[]>('loopAgent.deniedCommands', []),
+            continueOnFailure: cfg.get<boolean>('loopAgent.continueOnFailure', false),
+            writeProgressLog: cfg.get<boolean>('loopAgent.writeProgressLog', true),
         },
         vlm: {
-            model:       cfg.get<string>('vlm.model',       ''),
-            maxImages:   cfg.get<number>('vlm.maxImages',   5),
+            model: cfg.get<string>('vlm.model', ''),
+            maxImages: cfg.get<number>('vlm.maxImages', 5),
             pdfMaxPages: cfg.get<number>('vlm.pdfMaxPages', 10),
         },
         ui: {

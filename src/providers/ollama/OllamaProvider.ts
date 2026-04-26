@@ -9,7 +9,7 @@ import type {
     EmbedRequest,
     HealthStatus,
     LLMProvider,
-    ModelInfo
+    ModelInfo,
 } from '../LLMProvider.js';
 import { withRetry } from '../../util/retry.js';
 
@@ -18,6 +18,8 @@ export interface OllamaConfig {
     requestTimeoutMs: number;
     keepAliveSec: number;
 }
+
+const CHAT_STREAM_MIN_TIMEOUT_MS = 10 * 60_000;
 
 // ── Ollama wire types ─────────────────────────────────────────────────────────
 
@@ -59,8 +61,8 @@ interface OllamaChatChunk {
 }
 
 interface OllamaEmbedResponse {
-    embeddings?: number[][];  // /api/embed  (Ollama ≥ 0.1.40)
-    embedding?:  number[];    // /api/embeddings (legacy)
+    embeddings?: number[][]; // /api/embed  (Ollama ≥ 0.1.40)
+    embedding?: number[]; // /api/embeddings (legacy)
 }
 
 // ── Embedding model classification ───────────────────────────────────────────
@@ -70,13 +72,15 @@ const EMBED_FAMILY_PATTERNS = ['bert', 'nomic-bert'] as const;
 
 function isEmbeddingModel(entry: OllamaModelEntry): boolean {
     const nameLower = entry.name.toLowerCase();
-    if (EMBED_NAME_PATTERNS.some(p => nameLower.includes(p))) return true;
+    if (EMBED_NAME_PATTERNS.some((p) => nameLower.includes(p))) return true;
 
-    const family  = entry.details?.family?.toLowerCase() ?? '';
+    const family = entry.details?.family?.toLowerCase() ?? '';
     const families = entry.details?.families ?? [];
 
-    return EMBED_FAMILY_PATTERNS.some(p => family.includes(p))
-        || families.some(f => EMBED_FAMILY_PATTERNS.some(p => f.toLowerCase().includes(p)));
+    return (
+        EMBED_FAMILY_PATTERNS.some((p) => family.includes(p)) ||
+        families.some((f) => EMBED_FAMILY_PATTERNS.some((p) => f.toLowerCase().includes(p)))
+    );
 }
 
 function toModelInfo(entry: OllamaModelEntry): ModelInfo {
@@ -89,9 +93,11 @@ export class OllamaProvider implements LLMProvider {
     readonly id = 'ollama';
 
     private readonly config: OllamaConfig;
+    private readonly apiBases: string[];
 
     constructor(config: OllamaConfig) {
         this.config = config;
+        this.apiBases = buildApiBases(config.url);
     }
 
     // ── Health & model listing ─────────────────────────────────────────────
@@ -109,7 +115,7 @@ export class OllamaProvider implements LLMProvider {
 
     async listChatModels(): Promise<ModelInfo[]> {
         const tags = await this.fetchAndParseTags();
-        return tags.models.filter(m => !isEmbeddingModel(m)).map(toModelInfo);
+        return tags.models.filter((m) => !isEmbeddingModel(m)).map(toModelInfo);
     }
 
     async listEmbeddingModels(): Promise<ModelInfo[]> {
@@ -121,13 +127,13 @@ export class OllamaProvider implements LLMProvider {
 
     async *chat(req: ChatRequest): AsyncIterable<ChatDelta> {
         const body: Record<string, unknown> = {
-            model:      req.model,
-            messages:   req.messages.map(m => {
+            model: req.model,
+            messages: req.messages.map((m) => {
                 if (m.toolCalls && m.toolCalls.length > 0) {
                     return {
-                        role:       m.role,
-                        content:    m.content,
-                        tool_calls: m.toolCalls.map(tc => ({
+                        role: m.role,
+                        content: m.content,
+                        tool_calls: m.toolCalls.map((tc) => ({
                             function: { name: tc.name, arguments: tc.arguments },
                         })),
                     };
@@ -137,7 +143,7 @@ export class OllamaProvider implements LLMProvider {
                 }
                 return { role: m.role, content: m.content };
             }),
-            stream:     true,
+            stream: true,
             keep_alive: `${this.config.keepAliveSec}s`,
             options: {
                 temperature: req.temperature ?? 0.7,
@@ -145,6 +151,7 @@ export class OllamaProvider implements LLMProvider {
             },
         };
         if (req.tools) body['tools'] = req.tools;
+        if (req.format) body['format'] = req.format;
 
         const res = await this.post('chat', body, req.signal);
 
@@ -158,9 +165,9 @@ export class OllamaProvider implements LLMProvider {
             return;
         }
 
-        const reader  = res.body.getReader();
+        const reader = res.body.getReader();
         const decoder = new TextDecoder();
-        let buffer    = '';
+        let buffer = '';
 
         try {
             while (true) {
@@ -191,79 +198,84 @@ export class OllamaProvider implements LLMProvider {
     // ── Embeddings ────────────────────────────────────────────────────────
 
     async embed(req: EmbedRequest): Promise<number[][]> {
-        return withRetry(async () => {
-            // Try modern batch endpoint (/api/embed, Ollama ≥ 0.1.40).
-            const res = await this.post('embed', {
-                model:      req.model,
-                input:      req.input,
-                keep_alive: `${this.config.keepAliveSec}s`,
-            }, req.signal);
+        return withRetry(
+            async () => {
+                // Try modern batch endpoint (/api/embed, Ollama ≥ 0.1.40).
+                const res = await this.post(
+                    'embed',
+                    {
+                        model: req.model,
+                        input: req.input,
+                        keep_alive: `${this.config.keepAliveSec}s`,
+                    },
+                    req.signal
+                );
 
-            if (res.ok) {
-                const json = await res.json() as OllamaEmbedResponse;
-                if (json.embeddings) return json.embeddings;
-                if (json.embedding)  return [json.embedding];
-                throw new Error(`Unexpected /api/embed response shape`);
-            }
+                if (res.ok) {
+                    const json = (await res.json()) as OllamaEmbedResponse;
+                    if (json.embeddings) return json.embeddings;
+                    if (json.embedding) return [json.embedding];
+                    throw new Error(`Unexpected /api/embed response shape`);
+                }
 
-            // If the route itself doesn't exist (very old Ollama), fall back to
-            // the legacy per-prompt endpoint.  For any other error (model not
-            // found, server error, …) surface the Ollama error message directly.
-            if (res.status !== 404) {
-                let msg = `Ollama /api/embed HTTP ${res.status}`;
-                try {
-                    const body = await res.json() as { error?: string };
-                    if (body.error) msg = `Ollama embed error: ${body.error}`;
-                } catch { /* ignore parse failure */ }
-                throw new Error(msg);
-            }
+                // If the route itself doesn't exist (very old Ollama), fall back to
+                // the legacy per-prompt endpoint.  For any other error (model not
+                // found, server error, …) surface the Ollama error message directly.
+                if (res.status !== 404) {
+                    let msg = `Ollama /api/embed HTTP ${res.status}`;
+                    try {
+                        const body = (await res.json()) as { error?: string };
+                        if (body.error) msg = `Ollama embed error: ${body.error}`;
+                    } catch {
+                        /* ignore parse failure */
+                    }
+                    throw new Error(msg);
+                }
 
-            // 404 → endpoint not present → legacy fallback.
-            const vectors = await Promise.all(
-                req.input.map(prompt => this.embedLegacy(req.model, prompt, req.signal))
-            );
-            return vectors;
-        }, { signal: req.signal });
+                // 404 → endpoint not present → legacy fallback.
+                const vectors = await Promise.all(
+                    req.input.map((prompt) => this.embedLegacy(req.model, prompt, req.signal))
+                );
+                return vectors;
+            },
+            { signal: req.signal }
+        );
     }
 
     // ── Private helpers ───────────────────────────────────────────────────
 
-    private apiUrl(endpoint: string): string {
-        return `${this.config.url.replace(/\/$/, '')}/api/${endpoint}`;
+    private async post(endpoint: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+        const timeoutMs =
+            endpoint === 'chat' && isStreamingChatBody(body)
+                ? Math.max(this.config.requestTimeoutMs, CHAT_STREAM_MIN_TIMEOUT_MS)
+                : this.config.requestTimeoutMs;
+
+        return this.fetchWithFallback(
+            endpoint,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            },
+            signal,
+            timeoutMs
+        );
     }
 
-    private post(endpoint: string, body: unknown, signal?: AbortSignal): Promise<Response> {
-        const controller = new AbortController();
-        const timeout    = setTimeout(() => controller.abort(), this.config.requestTimeoutMs);
-        const combined   = signal
-            ? AbortSignal.any([signal, controller.signal])
-            : controller.signal;
-
-        return fetch(this.apiUrl(endpoint), {
-            method:  'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body:    JSON.stringify(body),
-            signal:  combined,
-        }).finally(() => clearTimeout(timeout));
-    }
-
-    private async embedLegacy(model: string, prompt: string, signal?: AbortSignal): Promise<number[]> {
+    private async embedLegacy(
+        model: string,
+        prompt: string,
+        signal?: AbortSignal
+    ): Promise<number[]> {
         const res = await this.post('embeddings', { model, prompt }, signal);
         if (!res.ok) throw new Error(`Ollama /api/embeddings HTTP ${res.status}`);
-        const json = await res.json() as OllamaEmbedResponse;
+        const json = (await res.json()) as OllamaEmbedResponse;
         if (json.embedding) return json.embedding;
         throw new Error('Unexpected /api/embeddings response shape');
     }
 
-    private fetchTags(signal?: AbortSignal): Promise<Response> {
-        const controller = new AbortController();
-        const timeout    = setTimeout(() => controller.abort(), this.config.requestTimeoutMs);
-        const combined   = signal
-            ? AbortSignal.any([signal, controller.signal])
-            : controller.signal;
-
-        return fetch(this.apiUrl('tags'), { signal: combined })
-            .finally(() => clearTimeout(timeout));
+    private async fetchTags(signal?: AbortSignal): Promise<Response> {
+        return this.fetchWithFallback('tags', {}, signal, this.config.requestTimeoutMs);
     }
 
     private async fetchAndParseTags(): Promise<OllamaTagsResponse> {
@@ -272,6 +284,55 @@ export class OllamaProvider implements LLMProvider {
             if (!res.ok) throw new Error(`Ollama /api/tags returned HTTP ${res.status}`);
             return res.json() as Promise<OllamaTagsResponse>;
         });
+    }
+
+    private async fetchWithFallback(
+        endpoint: string,
+        init: RequestInit,
+        signal?: AbortSignal,
+        timeoutMs: number = this.config.requestTimeoutMs
+    ): Promise<Response> {
+        const errors: string[] = [];
+
+        for (const base of this.apiBases) {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), timeoutMs);
+            const combined = signal
+                ? AbortSignal.any([signal, controller.signal])
+                : controller.signal;
+
+            try {
+                return await fetch(`${base}/api/${endpoint}`, {
+                    ...init,
+                    signal: combined,
+                });
+            } catch (err) {
+                if (signal?.aborted) {
+                    throw err;
+                }
+
+                if (controller.signal.aborted) {
+                    throw new Error(
+                        `Ollama request timed out after ${timeoutMs}ms at ${base}/api/${endpoint}. Consider increasing punni.ollama.requestTimeoutMs or using a smaller chat model.`
+                    );
+                }
+
+                errors.push(`${base}: ${formatError(err)}`);
+            } finally {
+                clearTimeout(timeout);
+            }
+        }
+
+        throw new Error(
+            [
+                `Unable to reach Ollama at ${this.apiBases.join(' or ')}.`,
+                'Ensure Ollama is running (run: ollama serve).',
+                'You can also set punni.ollama.url in VS Code settings.',
+                errors.length > 0 ? `Details: ${errors.join(' | ')}` : '',
+            ]
+                .filter(Boolean)
+                .join(' ')
+        );
     }
 }
 
@@ -291,8 +352,8 @@ function* parseChatChunk(chunk: OllamaChatChunk): Iterable<ChatDelta> {
         for (const tc of chunk.message.tool_calls) {
             yield {
                 toolCall: {
-                    id:        globalThis.crypto.randomUUID(),
-                    name:      tc.function.name,
+                    id: globalThis.crypto.randomUUID(),
+                    name: tc.function.name,
                     arguments: JSON.stringify(tc.function.arguments),
                 },
             };
@@ -303,4 +364,35 @@ function* parseChatChunk(chunk: OllamaChatChunk): Iterable<ChatDelta> {
         const reason = chunk.done_reason === 'length' ? 'length' : 'stop';
         yield { finishReason: reason };
     }
+}
+
+function buildApiBases(rawUrl: string): string[] {
+    const normalized = rawUrl.trim().replace(/\/$/, '');
+    const bases = [normalized];
+
+    try {
+        const parsed = new URL(normalized);
+        if (parsed.hostname === 'localhost') {
+            parsed.hostname = '127.0.0.1';
+            bases.push(parsed.toString().replace(/\/$/, ''));
+        } else if (parsed.hostname === '127.0.0.1') {
+            parsed.hostname = 'localhost';
+            bases.push(parsed.toString().replace(/\/$/, ''));
+        }
+    } catch {
+        // Keep the configured URL as-is if it is not a valid absolute URL.
+    }
+
+    return [...new Set(bases)];
+}
+
+function formatError(err: unknown): string {
+    if (err instanceof Error) return err.message;
+    return String(err);
+}
+
+function isStreamingChatBody(body: unknown): boolean {
+    if (!body || typeof body !== 'object') return false;
+    const stream = (body as { stream?: unknown }).stream;
+    return stream === true;
 }

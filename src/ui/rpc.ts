@@ -4,36 +4,45 @@
 
 export type PunniMode = 'ask' | 'agent' | 'plan' | 'loopAgent';
 
+export type AgentRole =
+    | 'assistant'
+    | 'explorer'
+    | 'analyst'
+    | 'architect'
+    | 'planner'
+    | 'coder'
+    | 'tester';
+
 // ── Session types ─────────────────────────────────────────────────────────────
 
 export interface SessionMessage {
-    role:      'user' | 'assistant' | 'error';
-    content:   string;
+    role: 'user' | 'assistant' | 'error';
+    content: string;
     timestamp: number;
 }
 
 export interface SessionData {
-    id:        string;
-    name:      string;
+    id: string;
+    name: string;
     createdAt: number;
-    mode:      PunniMode;
-    messages:  SessionMessage[];
+    mode: PunniMode;
+    messages: SessionMessage[];
 }
 
 // ── Plan schema (mirrored from src/modes/plan.ts; kept here so webview can use it) ──
 
 export interface PlanStep {
-    id:            string;
-    description:   string;
+    id: string;
+    description: string;
     files_touched: string[];
-    verification:  string;
+    verification: string;
 }
 
 export interface Plan {
-    title:          string;
-    context:        string;
-    steps:          PlanStep[];
-    risks:          string[];
+    title: string;
+    context: string;
+    steps: PlanStep[];
+    risks: string[];
     open_questions: string[];
 }
 
@@ -49,8 +58,8 @@ export type PermissionDecision =
 export type TaskStatus = 'pending' | 'done' | 'skipped' | 'failed' | 'in-progress';
 
 export interface TaskSummary {
-    id:     string;
-    text:   string;
+    id: string;
+    text: string;
     status: TaskStatus;
     indent: number;
 }
@@ -59,9 +68,9 @@ export interface TaskSummary {
 
 /** Metadata about an attachment shown in the strip (no raw data). */
 export interface AttachmentMeta {
-    id:               string;
-    name:             string;
-    kind:             'image' | 'pdf' | 'text';
+    id: string;
+    name: string;
+    kind: 'image' | 'pdf' | 'text';
     /** Data URL (images only) used to render the thumbnail in the strip. */
     thumbnailDataUrl?: string;
 }
@@ -71,9 +80,9 @@ export interface AttachmentMeta {
 export type WebviewMessage =
     | { type: 'ready' }
     /** IDs reference attachments stored in extension-host memory. */
-    | { type: 'sendMessage';  text: string; attachmentIds?: string[] }
+    | { type: 'sendMessage'; text: string; attachmentIds?: string[] }
     | { type: 'cancelStream' }
-    | { type: 'setMode';      mode: PunniMode }
+    | { type: 'setMode'; mode: PunniMode }
     | { type: 'openCitation'; filePath: string; startLine: number; endLine: number }
     /** User responded to a ToolCard permission prompt. */
     | { type: 'toolPermissionResponse'; requestId: string; decision: PermissionDecision }
@@ -94,15 +103,20 @@ export type WebviewMessage =
 // ── Extension → Webview ───────────────────────────────────────────────────────
 
 export type ExtensionMessage =
-    | { type: 'streamDelta';   messageId: string; delta: string }
-    | { type: 'streamEnd';     messageId: string; citations?: Citation[] }
-    | { type: 'streamError';   messageId: string; error: string }
-    | { type: 'modeChanged';   mode: PunniMode }
+    | { type: 'streamDelta'; messageId: string; delta: string }
+    | { type: 'streamEnd'; messageId: string; citations?: Citation[] }
+    | { type: 'streamError'; messageId: string; error: string }
+    | { type: 'modeChanged'; mode: PunniMode }
     | { type: 'clearHistory' }
     /** Load a session's stored message history into the chat panel. */
-    | { type: 'loadSession';   session: SessionData }
+    | { type: 'loadSession'; session: SessionData }
     /** Agent requests user permission to run a tool (shows ToolCard). */
-    | { type: 'toolPermissionRequest'; requestId: string; toolName: string; args: Record<string, unknown> }
+    | {
+          type: 'toolPermissionRequest';
+          requestId: string;
+          toolName: string;
+          args: Record<string, unknown>;
+      }
     /** Agent finished executing a tool (updates ToolCard with result). */
     | { type: 'toolResult'; requestId: string; toolName: string; content: string; isError: boolean }
     /** Agent hit the iteration cap — show pause notice. */
@@ -112,7 +126,14 @@ export type ExtensionMessage =
     /** Loop Agent armed and task file parsed — render TaskList. */
     | { type: 'loopAgentReady'; taskFilePath: string; tasks: TaskSummary[]; total: number }
     /** A task's status changed (including in-progress, done, failed). */
-    | { type: 'loopAgentTaskUpdate'; taskId: string; status: TaskStatus; text: string; current: number; total: number }
+    | {
+          type: 'loopAgentTaskUpdate';
+          taskId: string;
+          status: TaskStatus;
+          text: string;
+          current: number;
+          total: number;
+      }
     /** Loop paused (cap reached, failure threshold, external edit, etc.). */
     | { type: 'loopAgentPaused'; reason: string; iteration: number }
     /** Loop completed all tasks. */
@@ -124,11 +145,13 @@ export type ExtensionMessage =
     /** File picker returned new attachments — add to the attachment strip. */
     | { type: 'attachmentsAdded'; attachments: AttachmentMeta[] }
     /** VLM is currently analysing images (status update for UI). */
-    | { type: 'vlmStatus'; messageId: string; status: string };
+    | { type: 'vlmStatus'; messageId: string; status: string }
+    /** Agent role status used to animate avatar/capsule in the chat UI. */
+    | { type: 'agentStatus'; role: AgentRole; phase: 'start' | 'finish' };
 
 export interface Citation {
-    filePath:  string;
+    filePath: string;
     startLine: number;
-    endLine:   number;
-    label:     string;
+    endLine: number;
+    label: string;
 }

@@ -4,34 +4,29 @@
 // Owns the Loop Agent lifecycle: startLoopAgent / stopLoopAgent.
 // See docs/SPEC.md §4.1.
 
-import type * as vscode            from 'vscode';
-import type { LLMProvider }        from '../providers/LLMProvider.js';
-import type { Retriever }          from '../rag/Retriever.js';
-import type { Channels }           from '../logging/channels.js';
-import type { PunniSettings }      from '../config/Settings.js';
-import type {
-    ExtensionMessage,
-    PunniMode,
-    WebviewMessage,
-    PermissionDecision,
-} from '../ui/rpc.js';
-import { runAskMode }          from './ask.js';
-import { runAgentMode }        from './agent.js';
-import { runPlanMode }         from './plan.js';
-import { runLoopAgentMode }    from './loopAgent.js';
-import { Sandbox }             from '../agent/Sandbox.js';
-import { PermissionManager }   from '../agent/PermissionManager.js';
-import { ToolRuntime }         from '../tools/ToolRuntime.js';
+import type * as vscode from 'vscode';
+import type { LLMProvider } from '../providers/LLMProvider.js';
+import type { Retriever } from '../rag/Retriever.js';
+import type { Channels } from '../logging/channels.js';
+import type { PunniSettings } from '../config/Settings.js';
+import type { ExtensionMessage, PunniMode, WebviewMessage, PermissionDecision } from '../ui/rpc.js';
+import { runAskMode } from './ask.js';
+import { runAgentMode } from './agent.js';
+import { runPlanMode } from './plan.js';
+import { runLoopAgentMode } from './loopAgent.js';
+import { Sandbox } from '../agent/Sandbox.js';
+import { PermissionManager } from '../agent/PermissionManager.js';
+import { ToolRuntime } from '../tools/ToolRuntime.js';
 import type { StoredAttachment } from '../multimodal/AttachmentResolver.js';
 
 export interface RouterDeps {
-    provider:        LLMProvider;
-    retriever:       Retriever;
-    channels:        Channels;
-    settings:        PunniSettings;
-    workspaceState:  vscode.Memento;
-    workspaceRoot:   string | undefined;
-    postMessage:     (msg: ExtensionMessage) => void;
+    provider: LLMProvider;
+    retriever: Retriever;
+    channels: Channels;
+    settings: PunniSettings;
+    workspaceState: vscode.Memento;
+    workspaceRoot: string | undefined;
+    postMessage: (msg: ExtensionMessage) => void;
     /** Path to the extension's globalStorageUri.fsPath (for Loop Agent progress). */
     globalStoragePath?: string;
     /** Called when Loop Agent arms / disarms so the extension can update the status bar. */
@@ -45,10 +40,7 @@ export class ModeRouter {
     private abort?: AbortController;
 
     // Pending permission requests from PermissionManager → webview round-trips.
-    private readonly pendingPermissions = new Map<
-        string,
-        (decision: PermissionDecision) => void
-    >();
+    private readonly pendingPermissions = new Map<string, (decision: PermissionDecision) => void>();
 
     private readonly permissions: PermissionManager;
 
@@ -59,27 +51,31 @@ export class ModeRouter {
     constructor(private readonly deps: RouterDeps) {
         // Build the PermissionAsker that sends a toolPermissionRequest to the
         // webview and waits for the matching toolPermissionResponse.
-        const asker = (req: { requestId: string; toolName: string; args: Record<string, unknown> }) =>
-            new Promise<PermissionDecision>(resolve => {
+        const asker = (req: {
+            requestId: string;
+            toolName: string;
+            args: Record<string, unknown>;
+        }) =>
+            new Promise<PermissionDecision>((resolve) => {
                 this.pendingPermissions.set(req.requestId, resolve);
                 deps.postMessage({
-                    type:      'toolPermissionRequest',
+                    type: 'toolPermissionRequest',
                     requestId: req.requestId,
-                    toolName:  req.toolName,
-                    args:      req.args,
+                    toolName: req.toolName,
+                    args: req.args,
                 });
             });
 
-        this.permissions = new PermissionManager(
-            deps.workspaceState,
-            deps.channels,
-            asker,
-        );
+        this.permissions = new PermissionManager(deps.workspaceState, deps.channels, asker);
     }
 
-    get mode(): PunniMode { return this.currentMode; }
+    get mode(): PunniMode {
+        return this.currentMode;
+    }
 
-    get loopArmed(): boolean { return this._loopArmed; }
+    get loopArmed(): boolean {
+        return this._loopArmed;
+    }
 
     setMode(mode: PunniMode): void {
         this.currentMode = mode;
@@ -150,41 +146,45 @@ export class ModeRouter {
         }
 
         this._loopArmed = true;
-        this.loopAbort  = new AbortController();
+        this.loopAbort = new AbortController();
         this.setMode('loopAgent');
         deps.onLoopAgentStateChange?.(true);
 
-        const sandbox     = new Sandbox(deps.workspaceRoot);
+        const sandbox = new Sandbox(deps.workspaceRoot);
         const toolRuntime = new ToolRuntime({
             sandbox,
-            permissions:   this.permissions,
-            channels:      deps.channels,
+            permissions: this.permissions,
+            channels: deps.channels,
             workspaceRoot: deps.workspaceRoot,
-            retriever:     deps.retriever,
-            settings:      deps.settings,
-            onToolStart: call => {
-                deps.channels.loopAgent.info(`[Loop] → ${call.name}(${JSON.stringify(call.arguments).slice(0, 100)})`);
+            retriever: deps.retriever,
+            settings: deps.settings,
+            onToolStart: (call) => {
+                deps.channels.loopAgent.info(
+                    `[Loop] → ${call.name}(${JSON.stringify(call.arguments).slice(0, 100)})`
+                );
                 deps.postMessage({ type: 'loopAgentLog', entry: `→ ${call.name}` });
             },
-            onToolEnd: result => {
-                deps.channels.loopAgent.info(`[Loop] ← ${result.toolName} ${result.isError ? 'ERROR' : 'OK'}`);
+            onToolEnd: (result) => {
+                deps.channels.loopAgent.info(
+                    `[Loop] ← ${result.toolName} ${result.isError ? 'ERROR' : 'OK'}`
+                );
             },
         });
 
         // Run in background so command handler returns immediately.
         void runLoopAgentMode({
             taskFilePath,
-            signal:       this.loopAbort.signal,
-            provider:     deps.provider,
-            retriever:    deps.retriever,
-            channels:     deps.channels,
-            settings:     deps.settings,
+            signal: this.loopAbort.signal,
+            provider: deps.provider,
+            retriever: deps.retriever,
+            channels: deps.channels,
+            settings: deps.settings,
             toolRuntime,
-            postMessage:  deps.postMessage,
-            storagePath:  deps.globalStoragePath,
+            postMessage: deps.postMessage,
+            storagePath: deps.globalStoragePath,
         }).finally(() => {
             this._loopArmed = false;
-            this.loopAbort  = undefined;
+            this.loopAbort = undefined;
             deps.onLoopAgentStateChange?.(false);
         });
     }
@@ -194,12 +194,12 @@ export class ModeRouter {
         if (!this._loopArmed) return;
         this.loopAbort?.abort();
         this._loopArmed = false;
-        this.loopAbort  = undefined;
+        this.loopAbort = undefined;
         this.deps.onLoopAgentStateChange?.(false);
         this.deps.channels.loopAgent.info('[Loop] Stopped by user.');
         this.deps.postMessage({
-            type:      'loopAgentPaused',
-            reason:    'Stopped by user.',
+            type: 'loopAgentPaused',
+            reason: 'Stopped by user.',
             iteration: 0,
         });
     }
@@ -210,7 +210,7 @@ export class ModeRouter {
     disarm(): void {
         this.loopAbort?.abort();
         this._loopArmed = false;
-        this.loopAbort  = undefined;
+        this.loopAbort = undefined;
     }
 
     // ── Private ───────────────────────────────────────────────────────────────
@@ -221,6 +221,15 @@ export class ModeRouter {
         const { signal } = this.abort;
 
         const messageId = globalThis.crypto.randomUUID();
+
+        // Fast path for pure greeting messages.
+        // This keeps basic greetings responsive even when local models are cold/slow.
+        const instantGreeting = getInstantGreetingReply(text);
+        if (instantGreeting) {
+            this.deps.postMessage({ type: 'streamDelta', messageId, delta: instantGreeting });
+            this.deps.postMessage({ type: 'streamEnd', messageId, citations: [] });
+            return;
+        }
 
         try {
             switch (this.currentMode) {
@@ -251,9 +260,9 @@ export class ModeRouter {
                     // In Loop mode the chat input is not used for task execution.
                     // Sending a message while the loop is armed shows a hint.
                     this.deps.postMessage({
-                        type:      'streamError',
+                        type: 'streamError',
                         messageId,
-                        error:     this._loopArmed
+                        error: this._loopArmed
                             ? 'Loop Agent is running. Use "Punni: Stop Loop Agent" to stop it.'
                             : 'Use "Punni: Start Loop Agent" command to arm the Loop Agent.',
                     });
@@ -261,34 +270,34 @@ export class ModeRouter {
 
                 default:
                     this.deps.postMessage({
-                        type:      'streamError',
+                        type: 'streamError',
                         messageId,
-                        error:     `Mode '${this.currentMode}' is not yet implemented.`,
+                        error: `Mode '${this.currentMode}' is not yet implemented.`,
                     });
             }
         } catch (err) {
             if ((err as Error)?.name === 'AbortError') return;
             this.deps.postMessage({
-                type:      'streamError',
+                type: 'streamError',
                 messageId,
-                error:     String(err),
+                error: String(err),
             });
         }
     }
 
     private async runAgent(
-        query:       string,
-        messageId:   string,
-        signal:      AbortSignal,
-        attachments?: StoredAttachment[],
+        query: string,
+        messageId: string,
+        signal: AbortSignal,
+        attachments?: StoredAttachment[]
     ): Promise<void> {
         const { deps, permissions } = this;
 
         if (!deps.workspaceRoot) {
             deps.postMessage({
-                type:      'streamError',
+                type: 'streamError',
                 messageId,
-                error:     'Agent mode requires an open workspace.',
+                error: 'Agent mode requires an open workspace.',
             });
             return;
         }
@@ -298,15 +307,19 @@ export class ModeRouter {
         const toolRuntime = new ToolRuntime({
             sandbox,
             permissions,
-            channels:      deps.channels,
+            channels: deps.channels,
             workspaceRoot: deps.workspaceRoot,
-            retriever:     deps.retriever,
-            settings:      deps.settings,
-            onToolStart: call => {
-                deps.channels.agent.info(`[Agent] → ${call.name}(${JSON.stringify(call.arguments).slice(0, 100)})`);
+            retriever: deps.retriever,
+            settings: deps.settings,
+            onToolStart: (call) => {
+                deps.channels.agent.info(
+                    `[Agent] → ${call.name}(${JSON.stringify(call.arguments).slice(0, 100)})`
+                );
             },
-            onToolEnd: result => {
-                deps.channels.agent.info(`[Agent] ← ${result.toolName} ${result.isError ? 'ERROR' : 'OK'}`);
+            onToolEnd: (result) => {
+                deps.channels.agent.info(
+                    `[Agent] ← ${result.toolName} ${result.isError ? 'ERROR' : 'OK'}`
+                );
             },
         });
 
@@ -314,13 +327,32 @@ export class ModeRouter {
             query,
             messageId,
             signal,
-            provider:    deps.provider,
-            retriever:   deps.retriever,
-            channels:    deps.channels,
-            settings:    deps.settings,
+            provider: deps.provider,
+            retriever: deps.retriever,
+            channels: deps.channels,
+            settings: deps.settings,
             toolRuntime,
             postMessage: deps.postMessage,
             attachments,
         });
     }
+}
+
+function getInstantGreetingReply(input: string): string | undefined {
+    const text = input.trim();
+    if (!text) return undefined;
+
+    const normalized = text.toLowerCase().replace(/\s+/g, ' ');
+    const isThaiGreeting =
+        /^(สวัสดี|หวัดดี|ดีจ้า|ดีครับ|ดีค่ะ|โย่|hi|hello|hey|yo|hola|bonjour|konnichiwa|ohayo)[!,.?\s]*$/i.test(
+            normalized
+        );
+
+    if (!isThaiGreeting) return undefined;
+
+    if (/[\u0E00-\u0E7F]/.test(text)) {
+        return 'สวัสดีค่ะ หนูพร้อมช่วยตรวจโค้ด วิเคราะห์ปัญหา และแก้บั๊กให้พี่ทันทีนะคะ';
+    }
+
+    return 'Hi! I am ready to help with your codebase, debugging, and implementation tasks.';
 }
